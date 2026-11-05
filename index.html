@@ -248,7 +248,7 @@ footer { color: var(--muted); font-size: 0.85rem; text-align: center; }
         <button class="btn primary" id="send" type="submit">Ask</button>
         <button class="btn ghost" id="stopAi" type="button" hidden>Stop</button>
       </form>
-      <p id="aiOff" hidden>Tara's spoken readings work when this page is open on claude.ai while you're signed in. The chart and forecast below work everywhere.</p>
+      <p id="aiOff" hidden>This browser can't speak aloud, so Tara will write her readings here instead.</p>
     </div>
   </section>
 
@@ -294,12 +294,12 @@ footer { color: var(--muted); font-size: 0.85rem; text-align: center; }
     </section>
   </div>
 
-  <footer>Calculations: Lahiri ayanamsa, whole-sign houses, mean Rahu/Ketu, Vimshottari dasha, Tarabala. Astrology is for reflection and guidance, not a substitute for professional advice.</footer>
+  <footer>Calculations: Lahiri ayanamsa, whole-sign houses, mean Rahu/Ketu, Vimshottari dasha, Tarabala. Astrology is for reflection and guidance, not a substitute for professional advice. Place search: <a href="https://open-meteo.com/">Open-Meteo</a> (data: GeoNames, CC BY 4.0).</footer>
 </div>
 
 <script src="https://cdn.jsdelivr.net/npm/astronomy-engine@2.1.19/astronomy.browser.min.js"></script>
 <script>
-// Built-in birthplaces: [name, lat, lon, IANA time zone]. Other places are looked up with AI.
+// Built-in birthplaces: [name, lat, lon, IANA time zone]. Other places are looked up with Open-Meteo geocoding.
 const CITIES = [
   ["New Delhi, India", 28.6139, 77.2090, "Asia/Kolkata"], ["Mumbai, India", 19.0760, 72.8777, "Asia/Kolkata"],
   ["Kolkata, India", 22.5726, 88.3639, "Asia/Kolkata"], ["Chennai, India", 13.0827, 80.2707, "Asia/Kolkata"],
@@ -601,7 +601,473 @@ const CITIES = [
 
 </script>
 <script>
-// Astro AI: birth form -> Vedic chart + forecast (AstroCore) -> Tara, the AI astrologer (claude "sample") -> spoken answer.
+// Tara's own astrology engine: turns the computed chart (AstroCore) into spoken readings.
+// No AI service, no API key, no internet needed: every sentence comes from the chart data and
+// classical Vedic rules (house meanings, Vimshottari dasha, gochar from the Moon, house lords).
+(function (root) {
+  "use strict";
+  const SIGNS = ["Aries", "Taurus", "Gemini", "Cancer", "Leo", "Virgo", "Libra", "Scorpio", "Sagittarius", "Capricorn", "Aquarius", "Pisces"];
+  const SIGN_LORD = ["Mars", "Venus", "Mercury", "Moon", "Sun", "Mercury", "Venus", "Mars", "Jupiter", "Saturn", "Saturn", "Jupiter"];
+  // Gochar: houses from the natal Moon where a transiting planet gives good results (classical).
+  const GOOD_GOCHAR = { Sun: [3, 6, 10, 11], Moon: [1, 3, 6, 7, 10, 11], Mars: [3, 6, 11], Mercury: [2, 4, 6, 8, 10, 11], Jupiter: [2, 5, 7, 9, 11], Venus: [1, 2, 3, 4, 5, 8, 9, 11, 12], Saturn: [3, 6, 11], Rahu: [3, 6, 11], Ketu: [3, 6, 11] };
+  const MAX_YEARS_AHEAD = 5;
+
+  // ---------- language packs ----------
+  const EN_ORD = (n) => n + (n % 10 === 1 && n !== 11 ? "st" : n % 10 === 2 && n !== 12 ? "nd" : n % 10 === 3 && n !== 13 ? "rd" : "th");
+  const HI_ORD = ["", "पहले", "दूसरे", "तीसरे", "चौथे", "पाँचवें", "छठे", "सातवें", "आठवें", "नौवें", "दसवें", "ग्यारहवें", "बारहवें"];
+  const dateFmt = (locale, opts) => (iso) => new Date(iso + "T12:00:00Z").toLocaleDateString(locale, { ...opts, timeZone: "UTC" });
+  const list = (items, and) => items.length <= 1 ? items.join("") : items.slice(0, -1).join(", ") + ` ${and} ` + items[items.length - 1];
+
+  const L = {};
+
+  L.en = {
+    P: (p) => p,
+    S: (s) => s,
+    house: (n) => `your ${EN_ORD(n)} house`,
+    day: dateFmt("en-IN", { weekday: "long", day: "numeric", month: "long" }),
+    date: dateFmt("en-IN", { day: "numeric", month: "long" }),
+    dateY: dateFmt("en-IN", { day: "numeric", month: "long", year: "numeric" }),
+    and: "and",
+    HT: ["", "yourself, your health and confidence", "money, family and speech", "courage, effort, siblings and short trips", "home, mother, property and peace of mind", "studies, creativity, romance and children", "daily work, competition, loans and health habits", "marriage, partnerships and business deals", "sudden changes, research and shared money", "luck, higher learning, long travel and blessings", "career, status and recognition", "income, gains, friends and wishes coming true", "expenses, foreign lands, rest and spirituality"],
+    K: { Sun: "confidence, leadership and recognition", Moon: "emotions, family, home and the public", Mars: "energy, courage, property and competition", Mercury: "learning, communication, business and skills", Jupiter: "growth, wisdom, good advice, children and wealth", Venus: "love, marriage, comforts and the arts", Saturn: "hard work, discipline and slow but lasting results", Rahu: "big ambitions, technology, foreign links and sudden changes", Ketu: "inner growth, research, letting go and spirituality" },
+    R: { Sun: "offer water to the rising Sun and respect your father", Moon: "keep a calm routine on Mondays and care for your mother", Mars: "recite the Hanuman Chalisa on Tuesdays and turn anger into exercise", Mercury: "pray to Lord Ganesha on Wednesdays and keep your word in every deal", Jupiter: "respect teachers and elders and donate something yellow on Thursdays", Venus: "keep your home clean and beautiful and honour the women in your life on Fridays", Saturn: "help workers and people in need, and light a mustard-oil lamp on Saturdays", Rahu: "pray to Goddess Durga and avoid shortcuts", Ketu: "pray to Lord Ganesha and spend a few quiet minutes in meditation" },
+    greet: (name, age) => `Namaste${name ? " " + name : ""}. You are ${age} now.`,
+    dashaNow: (md, ad, to) => `You are in your ${md} mahadasha${ad ? `, with the ${ad} sub-period running until ${to}` : ""}.`,
+    dashaTheme: (md, ad, K) => `This is a time for ${K[md]}${ad && ad !== md ? `, and the sub-period adds ${K[ad]}` : ""}.`,
+    goodDays: (days) => `The best days coming up are ${days}.`,
+    careDays: (days) => `Go slow on ${days}, when the Moon passes your eighth house from the Moon: avoid big decisions and arguments that day.`,
+    noCare: "None of the next seven days needs special care.",
+    allMixed: "The week is mixed, so steady, routine work suits it best.",
+    dayLine: (d, word, sign, tara) => `${d}: ${word}. The Moon is in ${sign}${tara ? `, ${tara} tara` : ""}.`,
+    words: { good: "a favourable day", mixed: "a mixed day, fine for routine work", care: "a day to go slow" },
+    change: (date, pl, sign, house, topic, good) => `On ${date}, ${pl} moves into ${sign}, ${house}, which ${good ? "supports" : "asks for patience with"} ${topic}.`,
+    noChanges: "No planet changes sign in the next three months, so things stay steady.",
+    nextAntar: (from, lord, theme) => `From ${from}, the ${lord} sub-period begins and brings ${theme} to the front.`,
+    period: (maha, antar, from, to) => `${maha}–${antar} period, ${from} to ${to}`,
+    newMaha: (lord, from, theme) => `A big chapter changes on ${from}, when your ${lord} mahadasha begins: years of ${theme}.`,
+    askNext: "Would you like to hear about your career, marriage, money or health?",
+    transitNow: (pl, house, topic, good) => `${pl} is now in ${house}, ${good ? "supporting" : "slowly testing"} ${topic}.`,
+    tenth: (sign, lord, lh, topic) => `Your tenth house of career is ${sign}. Its lord ${lord} sits in ${lh}, so your work connects with ${topic}.`,
+    occ: (h, pls, Ks) => `${list(pls, "and")} in ${h} add${pls.length > 1 ? "" : "s"} ${Ks}.`,
+    windows: (items) => `Good windows to watch: ${items}.`,
+    noWindows: "No strong sub-period for this topic falls in the next five years, so steady effort matters more than timing.",
+    saturnGood: "Saturn's current transit rewards steady effort, so long-term plans made now tend to last.",
+    saturnHard: "Saturn's current transit asks for patience: progress comes, but slower than you would like, so keep your discipline.",
+    seventh: (sign, lord, lh, topic) => `Your seventh house of marriage is ${sign}. Its lord ${lord} sits in ${lh}, linking partnership with ${topic}.`,
+    venus: (sign, strong, weak) => `Venus, the planet of love, is in ${sign}${strong ? " and strong, which gives charm and a loving nature" : weak ? " and weak, so give relationships patience and clear words" : ""}.`,
+    manglikYes: (from) => `Mars makes you Manglik ${from}. This is very common and simply means a strong, direct nature in relationships; matching charts or simple remedies are the usual advice.`,
+    manglikNo: "You are not Manglik.",
+    jupGood: "Jupiter's current transit from your Moon is favourable, which supports good news and relationships.",
+    jupHard: "Jupiter's current transit is neutral for this, so let things develop naturally.",
+    second: (lord, lh) => `Your house of savings is ruled by ${lord}, sitting in ${lh}.`,
+    eleventh: (lord, lh) => `Your house of income and gains is ruled by ${lord}, sitting in ${lh}.`,
+    moneyTip: (topic) => `Money tends to come through ${topic}.`,
+    lagnaLord: (lord, lh, strong, weak) => `Your Lagna lord ${lord}, which looks after your body and vitality, sits in ${lh}${strong ? " and is strong" : weak ? " and needs care, so build good routines" : ""}.`,
+    sixthOcc: (pls) => `${list(pls, "and")} in your sixth house give the strength to beat illness through good habits.`,
+    sadeSatiOn: (phase) => `Saturn's Sade Sati is running, in its ${phase} phase: rest well, avoid overwork and keep a simple routine.`,
+    dhaiya: "Saturn's Dhaiya is running, so pace yourself and don't ignore small health signals.",
+    noSadeSati: (sign) => `Sade Sati is not running for you now. Saturn is in ${sign}.`,
+    doctor: "For anything serious, please also see a doctor; the stars show tendencies, not diagnoses.",
+    lagna: (sign, lord) => `Your Lagna is ${sign}, ruled by ${lord}, which shapes how you meet the world.`,
+    moon: (sign, nk, nkLord) => `Your Moon is in ${sign}, in ${nk} nakshatra ruled by ${nkLord}, which shapes your mind and feelings.`,
+    strong: (pls) => `Strong planets in your chart: ${list(pls, "and")}. These are your natural gifts.`,
+    weak: (pls) => `${list(pls, "and")} need${pls.length > 1 ? "" : "s"} a little support, through patience and the remedies.`,
+    noTime: "Your birth time isn't known, so I'm reading houses from your Moon; an exact birth time would sharpen this.",
+    numero: (m, b) => `Your mulank, the root number, is ${m}, and your bhagyank, the destiny number, is ${b}.`,
+    numMeaning: ["", "leadership and new beginnings", "harmony and partnership", "creativity and expression", "hard work and stability", "freedom and change", "love, family and responsibility", "wisdom and inner search", "power, money and discipline", "courage, service and completion"],
+    numLine: (n, txt) => `Number ${n} stands for ${txt}.`,
+    remedy: (lord, r) => `For your ${lord} period, a simple remedy: ${r}.`,
+    help: "Ask me about your next 7 days, the coming months, the next year or five years, career, marriage, money, health, Manglik, Sade Sati, numerology or remedies.",
+    heads: { you: "Who you are", now: "Your period now", career: "Career", love: "Love and marriage", money: "Money", health: "Health", soon: "The next three months", remedy: "A simple remedy" },
+    manglikFrom: { lagna: "from your Lagna", moon: "from your Moon", both: "from both your Lagna and Moon" },
+    phase: { "rising (first)": "first", "peak (second)": "middle, strongest", "setting (third)": "last" },
+  };
+
+  L.hinglish = {
+    ...L.en,
+    P: (p) => ({ Sun: "Surya", Moon: "Chandra", Mars: "Mangal", Mercury: "Budh", Jupiter: "Guru", Venus: "Shukra", Saturn: "Shani", Rahu: "Rahu", Ketu: "Ketu" }[p] || p),
+    S: (s) => ["Mesh", "Vrishabh", "Mithun", "Kark", "Simha", "Kanya", "Tula", "Vrishchik", "Dhanu", "Makar", "Kumbh", "Meen"][SIGNS.indexOf(s)] || s,
+    house: (n) => `aapke ${EN_ORD(n)} ghar`,
+    and: "aur",
+    HT: ["", "aap khud, health aur confidence", "paisa, parivaar aur vaani", "himmat, mehnat, bhai-behen aur chhoti yatra", "ghar, maa, property aur mann ki shanti", "padhai, creativity, pyaar aur bachche", "rozana kaam, competition, karz aur health habits", "shaadi, partnership aur business deals", "achanak badlav, research aur joint paisa", "bhagya, higher studies, lambi yatra aur aashirvaad", "career, pad aur pehchaan", "aamdani, laabh, dost aur ichhaon ki poorti", "kharche, videsh, aaram aur adhyatm"],
+    K: { Sun: "confidence, leadership aur pehchaan", Moon: "emotions, parivaar, ghar aur logon se judaav", Mars: "energy, himmat, property aur competition", Mercury: "padhai, baatcheet, business aur skills", Jupiter: "growth, gyaan, achhi salah, bachche aur dhan", Venus: "pyaar, shaadi, sukh-suvidha aur kala", Saturn: "mehnat, discipline aur dheere par pakke results", Rahu: "bade sapne, technology, videsh aur achanak badlav", Ketu: "andar ki growth, research, chhodna aur adhyatm" },
+    R: { Sun: "ugte Surya ko jal chadhaiye aur pita ka samman kijiye", Moon: "Somvar ko shant routine rakhiye aur maa ka dhyan rakhiye", Mars: "Mangalvar ko Hanuman Chalisa padhiye aur gusse ko exercise mein badaliye", Mercury: "Budhvar ko Ganesh ji ki pooja kijiye aur har deal mein apni baat rakhiye", Jupiter: "guruon aur bado ka samman kijiye aur Guruvar ko peeli cheez daan kijiye", Venus: "ghar saaf aur sundar rakhiye aur Shukravar ko mahilaon ka samman kijiye", Saturn: "mazdooron aur zaroorat-mandon ki madad kijiye aur Shanivar ko sarson ke tel ka diya jalaiye", Rahu: "Durga Maa ki pooja kijiye aur shortcuts se bachiye", Ketu: "Ganesh ji ki pooja kijiye aur roz kuch minute dhyan kijiye" },
+    greet: (name, age) => `Namaste${name ? " " + name : ""}. Aap abhi ${age} saal ke hain.`,
+    dashaNow: (md, ad, to) => `Abhi aapki ${md} mahadasha chal rahi hai${ad ? `, aur ${ad} ki antardasha ${to} tak` : ""}.`,
+    dashaTheme: (md, ad, K) => `Yeh samay ${K[md]} ka hai${ad && ad !== md ? `, aur antardasha ${K[ad]} jodti hai` : ""}.`,
+    goodDays: (days) => `Aane wale sabse achhe din hain ${days}.`,
+    careDays: (days) => `${days} ko dheere chaliye, us din Chandra aapke Chandra se aathve ghar mein hoga: bade faisle aur behes se bachiye.`,
+    noCare: "Agle saat dinon mein koi din khaas savdhani wala nahi hai.",
+    allMixed: "Hafta mila-jula hai, isliye steady, routine kaam sabse achha rahega.",
+    dayLine: (d, word, sign, tara) => `${d}: ${word}. Chandra ${sign} mein${tara ? `, ${tara} tara` : ""}.`,
+    words: { good: "achha din", mixed: "mila-jula din, routine kaam ke liye theek", care: "dheere chalne ka din" },
+    change: (date, pl, sign, house, topic, good) => `${date} ko ${pl} ${sign} mein jaayega, ${house} mein, jo ${topic} mein ${good ? "madad karega" : "thoda sabr maangega"}.`,
+    noChanges: "Agle teen mahine koi graha rashi nahi badalta, isliye cheezein steady rahengi.",
+    nextAntar: (from, lord, theme) => `${from} se ${lord} ki antardasha shuru hogi, jo ${theme} ko aage laayegi.`,
+    period: (maha, antar, from, to) => `${maha}–${antar} ka samay, ${from} se ${to}`,
+    newMaha: (lord, from, theme) => `${from} ko ek bada adhyay badlega, jab ${lord} ki mahadasha shuru hogi: ${theme} ke saal.`,
+    askNext: "Kya aap career, shaadi, paisa ya health ke baare mein sunna chahenge?",
+    transitNow: (pl, house, topic, good) => `${pl} abhi ${house} mein hai, ${topic} ko ${good ? "support kar raha hai" : "dheere-dheere parakh raha hai"}.`,
+    tenth: (sign, lord, lh, topic) => `Aapka career ka dasva ghar ${sign} hai. Iska swami ${lord} ${lh} mein baitha hai, isliye aapka kaam ${topic} se juda hai.`,
+    occ: (h, pls, Ks) => `${h} mein ${list(pls, "aur")} ${Ks} jodte hain.`,
+    windows: (items) => `In samay par dhyan dijiye: ${items}.`,
+    noWindows: "Agle paanch saal mein is vishay ke liye koi khaas antardasha nahi hai, isliye timing se zyada steady mehnat maayne rakhti hai.",
+    saturnGood: "Shani ka abhi ka gochar steady mehnat ka phal deta hai, abhi bane long-term plans tikte hain.",
+    saturnHard: "Shani ka abhi ka gochar sabr maangta hai: progress aayegi, par dheere, isliye discipline banaye rakhiye.",
+    seventh: (sign, lord, lh, topic) => `Aapka shaadi ka saatva ghar ${sign} hai. Iska swami ${lord} ${lh} mein hai, jo rishton ko ${topic} se jodta hai.`,
+    venus: (sign, strong, weak) => `Pyaar ka graha Shukra ${sign} mein hai${strong ? " aur mazboot hai, jo aakarshan aur pyaar bhara swabhav deta hai" : weak ? " aur kamzor hai, isliye rishton mein sabr aur saaf baat rakhiye" : ""}.`,
+    manglikYes: (from) => `Mangal aapko ${from} Manglik banata hai. Yeh bahut aam hai aur bas rishton mein tez, seedha swabhav dikhata hai; kundli milan ya saral upay aam salah hai.`,
+    manglikNo: "Aap Manglik nahi hain.",
+    jupGood: "Guru ka abhi ka gochar aapke Chandra se shubh hai, jo achhi khabar aur rishton ko support karta hai.",
+    jupHard: "Guru ka abhi ka gochar is vishay ke liye saadharan hai, isliye cheezon ko apne aap badhne dijiye.",
+    second: (lord, lh) => `Aapke bachat ke ghar ka swami ${lord} hai, jo ${lh} mein hai.`,
+    eleventh: (lord, lh) => `Aapke aamdani aur laabh ke ghar ka swami ${lord} hai, jo ${lh} mein hai.`,
+    moneyTip: (topic) => `Paisa aksar ${topic} ke zariye aata hai.`,
+    lagnaLord: (lord, lh, strong, weak) => `Aapka Lagna swami ${lord}, jo sharir aur energy sambhalta hai, ${lh} mein hai${strong ? " aur mazboot hai" : weak ? " aur dhyan maangta hai, isliye achhi aadatein banaiye" : ""}.`,
+    sixthOcc: (pls) => `Chhathe ghar mein ${list(pls, "aur")} achhi aadaton se bimari ko harane ki taakat dete hain.`,
+    sadeSatiOn: (phase) => `Shani ki Sade Sati chal rahi hai, ${phase} charan mein: achhi neend lijiye, zyada kaam se bachiye aur saral routine rakhiye.`,
+    dhaiya: "Shani ki Dhaiya chal rahi hai, isliye apni raftaar sambhaliye aur chhote health signals ko nazarandaz mat kijiye.",
+    noSadeSati: (sign) => `Abhi aap par Sade Sati nahi hai. Shani ${sign} mein hai.`,
+    doctor: "Kisi bhi gambhir baat ke liye doctor se zaroor miliye; sitare jhukaav dikhate hain, bimari ka nidan nahi.",
+    lagna: (sign, lord) => `Aapka Lagna ${sign} hai, swami ${lord}, jo aapke duniya se milne ka tareeka banata hai.`,
+    moon: (sign, nk, nkLord) => `Aapka Chandra ${sign} mein hai, ${nk} nakshatra mein jiska swami ${nkLord} hai, jo aapka mann aur bhavnaayein banata hai.`,
+    strong: (pls) => `Aapki kundli ke mazboot graha: ${list(pls, "aur")}. Yeh aapki kudrati taakat hain.`,
+    weak: (pls) => `${list(pls, "aur")} ko thoda sahara chahiye, sabr aur upay se.`,
+    noTime: "Janam ka samay pata nahi hai, isliye main ghar aapke Chandra se padh rahi hoon; sahi samay se reading aur sateek hogi.",
+    numero: (m, b) => `Aapka mulank ${m} hai aur bhagyank ${b}.`,
+    numMeaning: ["", "leadership aur nayi shuruaat", "taal-mel aur partnership", "creativity aur abhivyakti", "mehnat aur sthirta", "aazadi aur badlav", "pyaar, parivaar aur zimmedari", "gyaan aur andar ki khoj", "taakat, paisa aur discipline", "himmat, seva aur poornata"],
+    numLine: (n, txt) => `Ank ${n} ${txt} ka prateek hai.`,
+    remedy: (lord, r) => `Aapki ${lord} dasha ke liye ek saral upay: ${r}.`,
+    help: "Mujhse poochiye agle 7 din, aane wale mahine, agla saal ya paanch saal, career, shaadi, paisa, health, Manglik, Sade Sati, numerology ya upay ke baare mein.",
+    heads: { you: "Aap kaun hain", now: "Abhi ka samay", career: "Career", love: "Pyaar aur shaadi", money: "Paisa", health: "Health", soon: "Agle teen mahine", remedy: "Ek saral upay" },
+    manglikFrom: { lagna: "Lagna se", moon: "Chandra se", both: "Lagna aur Chandra dono se" },
+    phase: { "rising (first)": "pehle", "peak (second)": "beech ke, sabse tez", "setting (third)": "aakhri" },
+  };
+
+  L.hi = {
+    P: (p) => ({ Sun: "सूर्य", Moon: "चंद्रमा", Mars: "मंगल", Mercury: "बुध", Jupiter: "गुरु", Venus: "शुक्र", Saturn: "शनि", Rahu: "राहु", Ketu: "केतु" }[p] || p),
+    S: (s) => ["मेष", "वृषभ", "मिथुन", "कर्क", "सिंह", "कन्या", "तुला", "वृश्चिक", "धनु", "मकर", "कुंभ", "मीन"][SIGNS.indexOf(s)] || s,
+    house: (n) => `आपके ${HI_ORD[n]} भाव`,
+    day: dateFmt("hi-IN", { weekday: "long", day: "numeric", month: "long" }),
+    date: dateFmt("hi-IN", { day: "numeric", month: "long" }),
+    dateY: dateFmt("hi-IN", { day: "numeric", month: "long", year: "numeric" }),
+    and: "और",
+    HT: ["", "आप स्वयं, स्वास्थ्य और आत्मविश्वास", "धन, परिवार और वाणी", "साहस, परिश्रम, भाई-बहन और छोटी यात्राएँ", "घर, माता, संपत्ति और मन की शांति", "पढ़ाई, रचनात्मकता, प्रेम और संतान", "दैनिक काम, प्रतियोगिता, कर्ज़ और स्वास्थ्य की आदतें", "विवाह, साझेदारी और व्यापारिक सौदे", "अचानक बदलाव, शोध और साझा धन", "भाग्य, उच्च शिक्षा, लंबी यात्रा और आशीर्वाद", "करियर, पद और पहचान", "आय, लाभ, मित्र और इच्छा-पूर्ति", "खर्च, विदेश, विश्राम और अध्यात्म"],
+    K: { Sun: "आत्मविश्वास, नेतृत्व और पहचान", Moon: "भावनाएँ, परिवार, घर और लोगों से जुड़ाव", Mars: "ऊर्जा, साहस, संपत्ति और प्रतियोगिता", Mercury: "पढ़ाई, संवाद, व्यापार और कौशल", Jupiter: "विकास, ज्ञान, अच्छी सलाह, संतान और धन", Venus: "प्रेम, विवाह, सुख-सुविधा और कला", Saturn: "कड़ी मेहनत, अनुशासन और धीमे पर पक्के परिणाम", Rahu: "बड़ी महत्वाकांक्षाएँ, तकनीक, विदेश और अचानक बदलाव", Ketu: "आंतरिक विकास, शोध, त्याग और अध्यात्म" },
+    R: { Sun: "उगते सूर्य को जल अर्पित करें और पिता का सम्मान करें", Moon: "सोमवार को शांत दिनचर्या रखें और माता का ध्यान रखें", Mars: "मंगलवार को हनुमान चालीसा पढ़ें और क्रोध को व्यायाम में बदलें", Mercury: "बुधवार को गणेश जी की पूजा करें और हर सौदे में वचन निभाएँ", Jupiter: "गुरुजनों और बड़ों का सम्मान करें और गुरुवार को पीली वस्तु दान करें", Venus: "घर को साफ़ और सुंदर रखें और शुक्रवार को महिलाओं का सम्मान करें", Saturn: "श्रमिकों और ज़रूरतमंदों की मदद करें और शनिवार को सरसों के तेल का दीपक जलाएँ", Rahu: "माँ दुर्गा की पूजा करें और शॉर्टकट से बचें", Ketu: "गणेश जी की पूजा करें और रोज़ कुछ मिनट ध्यान करें" },
+    greet: (name, age) => `नमस्ते${name ? " " + name : ""}। आप अभी ${age} वर्ष के हैं।`,
+    dashaNow: (md, ad, to) => `अभी आपकी ${md} की महादशा चल रही है${ad ? `, और ${ad} की अंतर्दशा ${to} तक` : ""}।`,
+    dashaTheme: (md, ad, K) => `यह समय ${K[md]} का है${ad && ad !== md ? `, और अंतर्दशा ${K[ad]} जोड़ती है` : ""}।`,
+    goodDays: (days) => `आने वाले सबसे अच्छे दिन हैं ${days}।`,
+    careDays: (days) => `${days} को धीमे चलें, उस दिन चंद्रमा आपकी राशि से आठवें भाव में होगा: बड़े निर्णय और विवाद से बचें।`,
+    noCare: "अगले सात दिनों में कोई दिन विशेष सावधानी वाला नहीं है।",
+    allMixed: "सप्ताह मिला-जुला है, इसलिए नियमित काम सबसे अच्छा रहेगा।",
+    dayLine: (d, word, sign, tara) => `${d}: ${word}। चंद्रमा ${sign} में${tara ? `, ${tara} तारा` : ""}।`,
+    words: { good: "शुभ दिन", mixed: "मिला-जुला दिन, नियमित काम के लिए ठीक", care: "धीमे चलने का दिन" },
+    change: (date, pl, sign, house, topic, good) => `${date} को ${pl} ${sign} राशि में जाएगा, ${house} में, जो ${topic} में ${good ? "सहायता करेगा" : "धैर्य माँगेगा"}।`,
+    noChanges: "अगले तीन महीनों में कोई ग्रह राशि नहीं बदलता, इसलिए स्थिति स्थिर रहेगी।",
+    nextAntar: (from, lord, theme) => `${from} से ${lord} की अंतर्दशा शुरू होगी, जो ${theme} को आगे लाएगी।`,
+    period: (maha, antar, from, to) => `${maha}–${antar} का समय, ${from} से ${to} तक`,
+    newMaha: (lord, from, theme) => `${from} को एक बड़ा अध्याय बदलेगा, जब ${lord} की महादशा शुरू होगी: ${theme} के वर्ष।`,
+    askNext: "क्या आप करियर, विवाह, धन या स्वास्थ्य के बारे में सुनना चाहेंगे?",
+    transitNow: (pl, house, topic, good) => `${pl} अभी ${house} में है, ${topic} को ${good ? "सहारा दे रहा है" : "धीरे-धीरे परख रहा है"}।`,
+    tenth: (sign, lord, lh, topic) => `आपका करियर का दसवाँ भाव ${sign} है। इसका स्वामी ${lord} ${lh} में है, इसलिए आपका काम ${topic} से जुड़ा है।`,
+    occ: (h, pls, Ks) => `${h} में ${list(pls, "और")} ${Ks} जोड़ते हैं।`,
+    windows: (items) => `इन समयों पर ध्यान दें: ${items}।`,
+    noWindows: "अगले पाँच वर्षों में इस विषय के लिए कोई विशेष अंतर्दशा नहीं है, इसलिए समय से ज़्यादा लगातार मेहनत मायने रखती है।",
+    saturnGood: "शनि का वर्तमान गोचर लगातार मेहनत का फल देता है, अभी बनी दीर्घकालिक योजनाएँ टिकती हैं।",
+    saturnHard: "शनि का वर्तमान गोचर धैर्य माँगता है: प्रगति आएगी, पर धीरे, इसलिए अनुशासन बनाए रखें।",
+    seventh: (sign, lord, lh, topic) => `आपका विवाह का सातवाँ भाव ${sign} है। इसका स्वामी ${lord} ${lh} में है, जो रिश्तों को ${topic} से जोड़ता है।`,
+    venus: (sign, strong, weak) => `प्रेम का ग्रह शुक्र ${sign} में है${strong ? " और बलवान है, जो आकर्षण और स्नेही स्वभाव देता है" : weak ? " और कमज़ोर है, इसलिए रिश्तों में धैर्य और स्पष्ट बातचीत रखें" : ""}।`,
+    manglikYes: (from) => `मंगल आपको ${from} मांगलिक बनाता है। यह बहुत आम है और बस रिश्तों में तेज़, सीधे स्वभाव को दिखाता है; कुंडली मिलान या सरल उपाय सामान्य सलाह है।`,
+    manglikNo: "आप मांगलिक नहीं हैं।",
+    jupGood: "गुरु का वर्तमान गोचर आपकी चंद्र राशि से शुभ है, जो अच्छी खबरों और रिश्तों को सहारा देता है।",
+    jupHard: "गुरु का वर्तमान गोचर इस विषय के लिए सामान्य है, इसलिए चीज़ों को स्वाभाविक रूप से बढ़ने दें।",
+    second: (lord, lh) => `आपके धन-संचय के भाव का स्वामी ${lord} है, जो ${lh} में है।`,
+    eleventh: (lord, lh) => `आपके आय और लाभ के भाव का स्वामी ${lord} है, जो ${lh} में है।`,
+    moneyTip: (topic) => `धन प्रायः ${topic} के माध्यम से आता है।`,
+    lagnaLord: (lord, lh, strong, weak) => `आपका लग्नेश ${lord}, जो शरीर और ऊर्जा संभालता है, ${lh} में है${strong ? " और बलवान है" : weak ? " और ध्यान माँगता है, इसलिए अच्छी आदतें बनाएँ" : ""}।`,
+    sixthOcc: (pls) => `छठे भाव में ${list(pls, "और")} अच्छी आदतों से रोगों को हराने की शक्ति देते हैं।`,
+    sadeSatiOn: (phase) => `शनि की साढ़े साती चल रही है, ${phase} चरण में: अच्छी नींद लें, अधिक काम से बचें और सरल दिनचर्या रखें।`,
+    dhaiya: "शनि की ढैया चल रही है, इसलिए अपनी गति संभालें और छोटे स्वास्थ्य संकेतों को अनदेखा न करें।",
+    noSadeSati: (sign) => `अभी आप पर साढ़े साती नहीं है। शनि ${sign} में है।`,
+    doctor: "किसी भी गंभीर बात के लिए डॉक्टर से अवश्य मिलें; ग्रह प्रवृत्ति दिखाते हैं, रोग का निदान नहीं।",
+    lagna: (sign, lord) => `आपका लग्न ${sign} है, स्वामी ${lord}, जो दुनिया से मिलने का आपका तरीका बनाता है।`,
+    moon: (sign, nk, nkLord) => `आपका चंद्रमा ${sign} में है, ${nk} नक्षत्र में जिसका स्वामी ${nkLord} है, जो आपका मन और भावनाएँ बनाता है।`,
+    strong: (pls) => `आपकी कुंडली के बलवान ग्रह: ${list(pls, "और")}। ये आपकी स्वाभाविक शक्तियाँ हैं।`,
+    weak: (pls) => `${list(pls, "और")} को थोड़े सहारे की ज़रूरत है, धैर्य और उपाय से।`,
+    noTime: "जन्म का समय ज्ञात नहीं है, इसलिए मैं भाव आपके चंद्रमा से पढ़ रही हूँ; सही समय से फल और सटीक होगा।",
+    numero: (m, b) => `आपका मूलांक ${m} है और भाग्यांक ${b}।`,
+    numMeaning: ["", "नेतृत्व और नई शुरुआत", "सामंजस्य और साझेदारी", "रचनात्मकता और अभिव्यक्ति", "मेहनत और स्थिरता", "स्वतंत्रता और बदलाव", "प्रेम, परिवार और ज़िम्मेदारी", "ज्ञान और आंतरिक खोज", "शक्ति, धन और अनुशासन", "साहस, सेवा और पूर्णता"],
+    numLine: (n, txt) => `अंक ${n} ${txt} का प्रतीक है।`,
+    remedy: (lord, r) => `आपकी ${lord} दशा के लिए एक सरल उपाय: ${r}।`,
+    help: "मुझसे अगले 7 दिन, आने वाले महीने, अगला वर्ष या पाँच वर्ष, करियर, विवाह, धन, स्वास्थ्य, मांगलिक, साढ़े साती, अंक ज्योतिष या उपाय के बारे में पूछें।",
+    heads: { you: "आप कौन हैं", now: "अभी का समय", career: "करियर", love: "प्रेम और विवाह", money: "धन", health: "स्वास्थ्य", soon: "अगले तीन महीने", remedy: "एक सरल उपाय" },
+    manglikFrom: { lagna: "लग्न से", moon: "चंद्र राशि से", both: "लग्न और चंद्र राशि दोनों से" },
+    phase: { "rising (first)": "पहले", "peak (second)": "बीच के, सबसे प्रभावी", "setting (third)": "अंतिम" },
+  };
+
+  // ---------- chart helpers ----------
+  function ctxOf(chart, lang) {
+    const T = L[lang] || L.en;
+    const moonIdx = SIGNS.indexOf(chart.moonSign.sign);
+    const ref = chart.lagna ? chart.lagna.signIndex : moonIdx;
+    const houseOf = (sign) => ((SIGNS.indexOf(sign) - ref + 12) % 12) + 1;
+    const pl = Object.fromEntries(chart.planets.map((p) => [p.planet, p]));
+    const lordOf = (h) => SIGN_LORD[(ref + h - 1) % 12];
+    const signOfHouse = (h) => SIGNS[(ref + h - 1) % 12];
+    const occupants = (h) => chart.planets.filter((p) => houseOf(p.sign) === h).map((p) => p.planet);
+    const strong = (p) => /exalt|own/i.test(pl[p] && pl[p].dignity || "");
+    const weak = (p) => /debil/i.test(pl[p] && pl[p].dignity || "");
+    const transit = (p) => chart.forecast.transitsNow.find((t) => t.planet === p);
+    const gocharGood = (p, hFromMoon) => (GOOD_GOCHAR[p] || []).includes(hFromMoon);
+    const tHouse = (x) => x.houseFromLagna || x.houseFromMoon; // which house a transit/change falls in for meaning
+    const end = new Date(chart.today + "T12:00:00Z"); end.setUTCFullYear(end.getUTCFullYear() + MAX_YEARS_AHEAD);
+    const horizon = end.toISOString().slice(0, 10);
+    return { T, chart, houseOf, pl, lordOf, signOfHouse, occupants, strong, weak, transit, gocharGood, tHouse, horizon };
+  }
+
+  // Sub-periods (within 5 years) whose lord is one of `lords`.
+  function windowsFor(c, lords) {
+    const { T, chart } = c;
+    const out = [];
+    for (const a of chart.dasha.upcomingAntardashas) {
+      if (a.from > c.horizon) break;
+      if (lords.includes(a.antardasha)) out.push(T.period(T.P(a.mahadasha), T.P(a.antardasha), T.dateY(a.from), T.dateY(a.to)));
+      if (out.length === 3) break;
+    }
+    return out.length ? T.windows(out.join("; ")) : T.noWindows;
+  }
+
+  function occLine(c, h) {
+    const { T } = c;
+    const occ = c.occupants(h).filter((p) => p !== "Ketu" || h !== 10);
+    if (!occ.length) return "";
+    return T.occ(capital(T.house(h)), occ.map(T.P), list(occ.map((p) => c.T.K[p]).slice(0, 2), T.and));
+  }
+  const capital = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+
+  // ---------- topics ----------
+  function opening(c) {
+    const { T, chart } = c;
+    const d = chart.dasha;
+    const out = [T.greet(chart.name, chart.age)];
+    if (d.current) out.push(T.dashaNow(T.P(d.current.lord), d.antardasha && T.P(d.antardasha.lord), d.antardasha && T.dateY(d.antardasha.to)), T.dashaTheme(d.current.lord, d.antardasha && d.antardasha.lord, T.K));
+    out.push(...daysSummary(c));
+    out.push(...changes(c, 2));
+    const next = d.upcomingAntardashas.find((a) => !d.antardasha || a.from >= d.antardasha.to);
+    if (next) out.push(T.nextAntar(T.dateY(next.from), T.P(next.antardasha), T.K[next.antardasha]));
+    if (!chart.lagna) out.push(T.noTime);
+    out.push(T.askNext);
+    return out.join(" ");
+  }
+
+  function daysSummary(c) {
+    const { T, chart } = c;
+    const days = chart.forecast.next7Days;
+    const good = days.filter((x) => x.favourable).slice(0, 3).map((x) => T.day(x.date));
+    const care = days.filter((x) => x.chandrashtama).map((x) => T.day(x.date));
+    const out = [];
+    if (good.length) out.push(T.goodDays(list(good, T.and))); else out.push(T.allMixed);
+    out.push(care.length ? T.careDays(list(care, T.and)) : T.noCare);
+    return out;
+  }
+
+  function week(c) {
+    const { T, chart } = c;
+    const lines = chart.forecast.next7Days.map((x) => T.dayLine(T.day(x.date), x.chandrashtama ? T.words.care : x.favourable ? T.words.good : T.words.mixed, T.S(x.moonSign), x.tara));
+    return [...lines, "", ...daysSummary(c)].join("\n");
+  }
+
+  function changes(c, max) {
+    const { T, chart } = c;
+    const xs = chart.forecast.signChanges.filter((x) => x.planet !== "Ketu").slice(0, max);
+    if (!xs.length) return [T.noChanges];
+    return xs.map((x) => T.change(T.date(x.date), T.P(x.planet), T.S(x.toSign), T.house(c.tHouse(x)), T.HT[c.tHouse(x)], c.gocharGood(x.planet, x.houseFromMoon)));
+  }
+
+  function slowTransits(c) {
+    const { T } = c;
+    return ["Jupiter", "Saturn", "Rahu"].map((p) => {
+      const t = c.transit(p);
+      return T.transitNow(T.P(p), T.house(c.tHouse(t)), T.HT[c.tHouse(t)], c.gocharGood(p, t.houseFromMoon));
+    });
+  }
+
+  function months(c) {
+    const { T, chart } = c;
+    const d = chart.dasha, out = [];
+    if (d.antardasha) out.push(T.dashaNow(T.P(d.current.lord), T.P(d.antardasha.lord), T.dateY(d.antardasha.to)));
+    out.push(...changes(c, 5));
+    const next = d.upcomingAntardashas.find((a) => d.antardasha && a.from >= d.antardasha.to);
+    const in3m = new Date(chart.today + "T12:00:00Z"); in3m.setUTCMonth(in3m.getUTCMonth() + 3);
+    if (next && next.from <= in3m.toISOString().slice(0, 10)) out.push(T.nextAntar(T.dateY(next.from), T.P(next.antardasha), T.K[next.antardasha]));
+    out.push(T.askNext);
+    return out.join(" ");
+  }
+
+  function year(c) {
+    const { T, chart } = c;
+    const d = chart.dasha, out = [];
+    const in1y = new Date(chart.today + "T12:00:00Z"); in1y.setUTCFullYear(in1y.getUTCFullYear() + 1);
+    const lim = in1y.toISOString().slice(0, 10);
+    if (d.current) out.push(T.dashaNow(T.P(d.current.lord), d.antardasha && T.P(d.antardasha.lord), d.antardasha && T.dateY(d.antardasha.to)));
+    for (const a of d.upcomingAntardashas.filter((a) => d.antardasha && a.from >= d.antardasha.to && a.from <= lim)) out.push(T.nextAntar(T.dateY(a.from), T.P(a.antardasha), T.K[a.antardasha]));
+    out.push(...slowTransits(c));
+    out.push(...sadeSati(c));
+    return out.join(" ");
+  }
+
+  function fiveYears(c) {
+    const { T, chart } = c;
+    const d = chart.dasha, out = [];
+    if (d.current) out.push(T.dashaNow(T.P(d.current.lord), d.antardasha && T.P(d.antardasha.lord), d.antardasha && T.dateY(d.antardasha.to)), T.dashaTheme(d.current.lord, null, T.K));
+    const ahead = d.upcomingAntardashas.filter((a) => d.antardasha && a.from >= d.antardasha.to && a.from <= c.horizon);
+    for (const a of ahead) {
+      if (d.current && a.mahadasha !== d.current.lord && a.antardasha === a.mahadasha) out.push(T.newMaha(T.P(a.mahadasha), T.dateY(a.from), T.K[a.mahadasha]));
+      else out.push(T.nextAntar(T.dateY(a.from), T.P(a.antardasha), T.K[a.antardasha]));
+    }
+    out.push(T.askNext);
+    return out.join(" ");
+  }
+
+  function career(c) {
+    const { T } = c;
+    const lord = c.lordOf(10), lh = c.houseOf(c.pl[lord].sign);
+    const out = [T.tenth(T.S(c.signOfHouse(10)), T.P(lord), T.house(lh), T.HT[lh])];
+    const occ = occLine(c, 10); if (occ) out.push(occ);
+    const sat = c.transit("Saturn");
+    out.push(c.gocharGood("Saturn", sat.houseFromMoon) ? T.saturnGood : T.saturnHard);
+    out.push(windowsFor(c, [...new Set([lord, c.lordOf(11), ...c.occupants(10), "Sun", "Saturn"])]));
+    if (!c.chart.lagna) out.push(T.noTime);
+    return out.join(" ");
+  }
+
+  function marriage(c) {
+    const { T, chart } = c;
+    const lord = c.lordOf(7), lh = c.houseOf(c.pl[lord].sign);
+    const out = [T.seventh(T.S(c.signOfHouse(7)), T.P(lord), T.house(lh), T.HT[lh])];
+    const occ = occLine(c, 7); if (occ) out.push(occ);
+    out.push(T.venus(T.S(c.pl.Venus.sign), c.strong("Venus"), c.weak("Venus")));
+    const m = chart.manglik;
+    const fromL = m.fromLagna === true, fromM = m.fromMoon === true;
+    out.push(fromL || fromM ? T.manglikYes(T.manglikFrom[fromL && fromM ? "both" : fromL ? "lagna" : "moon"]) : T.manglikNo);
+    out.push(c.gocharGood("Jupiter", c.transit("Jupiter").houseFromMoon) ? T.jupGood : T.jupHard);
+    out.push(windowsFor(c, [...new Set([lord, "Venus", "Jupiter", ...c.occupants(7)])]));
+    return out.join(" ");
+  }
+
+  function money(c) {
+    const { T } = c;
+    const l2 = c.lordOf(2), l11 = c.lordOf(11);
+    const h2 = c.houseOf(c.pl[l2].sign), h11 = c.houseOf(c.pl[l11].sign);
+    const out = [T.second(T.P(l2), T.house(h2)), T.eleventh(T.P(l11), T.house(h11)), T.moneyTip(T.HT[h11])];
+    out.push(c.gocharGood("Jupiter", c.transit("Jupiter").houseFromMoon) ? T.jupGood : T.jupHard);
+    out.push(windowsFor(c, [...new Set([l2, l11, "Jupiter", "Venus"])]));
+    return out.join(" ");
+  }
+
+  function health(c) {
+    const { T, chart } = c;
+    const lord = chart.lagna ? chart.lagna.lord : chart.moonSign.lord;
+    const out = [T.lagnaLord(T.P(lord), T.house(c.houseOf(c.pl[lord].sign)), c.strong(lord), c.weak(lord))];
+    const six = c.occupants(6); if (six.length) out.push(T.sixthOcc(six.map(T.P)));
+    out.push(...sadeSati(c));
+    const care = chart.forecast.next7Days.filter((x) => x.chandrashtama).map((x) => T.day(x.date));
+    if (care.length) out.push(T.careDays(list(care, T.and)));
+    out.push(T.doctor);
+    return out.join(" ");
+  }
+
+  function sadeSati(c) {
+    const { T, chart } = c;
+    const s = chart.sadeSati;
+    if (s.active) return [T.sadeSatiOn(T.phase[s.phase] || s.phase)];
+    if (s.dhaiya) return [T.dhaiya];
+    return [T.noSadeSati(T.S(s.saturnNowIn))];
+  }
+
+  function manglik(c) {
+    const { T, chart } = c;
+    const m = chart.manglik, fromL = m.fromLagna === true, fromM = m.fromMoon === true;
+    return fromL || fromM ? T.manglikYes(T.manglikFrom[fromL && fromM ? "both" : fromL ? "lagna" : "moon"]) : T.manglikNo;
+  }
+
+  function numerology(c) {
+    const { T, chart } = c;
+    const { mulank, bhagyank } = chart.numerology;
+    return [T.numero(mulank, bhagyank), T.numLine(mulank, T.numMeaning[mulank]), mulank !== bhagyank ? T.numLine(bhagyank, T.numMeaning[bhagyank]) : ""].filter(Boolean).join(" ");
+  }
+
+  function remedy(c) {
+    const { T, chart } = c;
+    const lords = [chart.dasha.current && chart.dasha.current.lord, chart.dasha.antardasha && chart.dasha.antardasha.lord].filter(Boolean);
+    return [...new Set(lords)].map((l) => T.remedy(T.P(l), T.R[l])).join(" ");
+  }
+
+  function you(c) {
+    const { T, chart } = c;
+    const out = [];
+    if (chart.lagna) out.push(T.lagna(T.S(chart.lagna.sign), T.P(chart.lagna.lord)));
+    out.push(T.moon(T.S(chart.moonSign.sign), chart.nakshatra.name, T.P(chart.nakshatra.lord)));
+    const st = chart.planets.map((p) => p.planet).filter(c.strong), wk = chart.planets.map((p) => p.planet).filter(c.weak);
+    if (st.length) out.push(T.strong(st.map(T.P)));
+    if (wk.length) out.push(T.weak(wk.map(T.P)));
+    if (!chart.lagna) out.push(T.noTime);
+    return out.join(" ");
+  }
+
+  function full(c) {
+    const { T, chart } = c;
+    const d = chart.dasha;
+    const now = d.current ? [T.dashaNow(T.P(d.current.lord), d.antardasha && T.P(d.antardasha.lord), d.antardasha && T.dateY(d.antardasha.to)), T.dashaTheme(d.current.lord, d.antardasha && d.antardasha.lord, T.K)].join(" ") : "";
+    const sec = (h, body) => `## ${h}\n${body}`;
+    return [
+      sec(T.heads.you, you(c)), sec(T.heads.now, now), sec(T.heads.career, career(c)), sec(T.heads.love, marriage(c)),
+      sec(T.heads.money, money(c)), sec(T.heads.health, health(c)), sec(T.heads.soon, changes(c, 4).join(" ")), sec(T.heads.remedy, remedy(c)),
+    ].join("\n\n");
+  }
+
+  // ---------- understanding the question ----------
+  const INTENTS = [
+    ["more", /more detail|explain|aur batao|aur bataiye|detail mein|विस्तार|और बताओ|और बताइए/i],
+    ["full", /full|complete|detailed reading|poori|puri kundli|sab kuch|पूरी|संपूर्ण/i],
+    ["manglik", /manglik|mangal dosh|मांगलिक|मंगल दोष/i],
+    ["sadesati", /sade ?sati|saadhe|dhaiya|साढ़े ?साती|ढैया/i],
+    ["numerology", /numerolog|mulank|bhagyank|lucky number|मूलांक|भाग्यांक|अंक/i],
+    ["remedy", /remed|upay|upaay|totka|mantra|उपाय|टोटका|मंत्र/i],
+    ["career", /career|job|work|naukri|business|vyapar|promotion|office|kaam|करियर|नौकरी|व्यापार|काम|पढ़ाई|study|exam/i],
+    ["marriage", /marri|shaadi|shadi|vivah|love|pyaar|pyar|partner|relationship|rishta|wife|husband|spouse|शादी|विवाह|प्यार|प्रेम|रिश्त|पति|पत्नी/i],
+    ["money", /money|paisa|paise|dhan|financ|wealth|income|salary|aamdani|invest|पैसा|पैसे|धन|आय|कमाई/i],
+    ["health", /health|sehat|illness|disease|bimari|fitness|स्वास्थ्य|सेहत|बीमारी/i],
+    ["five", /(5|five|paanch|panch|पांच|पाँच)\s*(years?|saal|sal|साल|वर्ष)|future|bhavishya|भविष्य/i],
+    ["year", /year|saal|sal\b|12 months|साल|वर्ष|बारह महीने/i],
+    ["months", /month|mahin|महीन|माह/i],
+    ["week", /(7|seven|saat|सात)\s*(days?|din|दिन)|week|hafte|hafta|today|tomorrow|aaj|kal|सप्ताह|हफ्त|आज|कल/i],
+    ["dasha", /dasha|mahadasha|period|दशा/i],
+    ["you", /who am i|personality|nature|swabhav|lagna|ascendant|स्वभाव|लग्न/i],
+  ];
+  const TOPICS = { full, manglik: (c) => manglik(c), sadesati: (c) => sadeSati(c).join(" "), numerology, remedy, career, marriage, money, health, five: fiveYears, year, months, week, dasha: fiveYears, you };
+
+  /** Answer a question about the chart. state.lastTopic lets "explain more" expand the last answer. */
+  function answer(chart, question, lang, state = {}) {
+    const c = ctxOf(chart, lang);
+    if (question === "__opening__") return { text: opening(c), topic: "opening" };
+    const q = String(question || "");
+    let topic = (INTENTS.find(([, re]) => re.test(q)) || [null])[0];
+    if (topic === "more") topic = "full"; // "explain more" = the full detailed reading
+    if (!topic) return { text: [c.T.help, c.T.askNext].join(" "), topic: null };
+    return { text: TOPICS[topic](c), topic };
+  }
+
+  const api = { answer, intentOf: (q) => (INTENTS.find(([, re]) => re.test(String(q))) || [null])[0] };
+  if (typeof module !== "undefined" && module.exports) module.exports = api; else root.Tara = api;
+})(typeof globalThis !== "undefined" ? globalThis : this);
+
+</script>
+<script>
+// Astro AI: birth form -> Vedic chart + forecast (AstroCore) -> Tara, the built-in astrologer (Tara engine) -> spoken answer.
+// Works on any website: no AI service, account or API key is needed.
 (function () {
   "use strict";
   const $ = (id) => document.getElementById(id);
@@ -613,9 +1079,8 @@ const CITIES = [
 
   let chart = null;          // current chart object
   let isExample = true;      // showing the sample chart
-  let turns = [];            // chat history (user/assistant) for the AI
-  let sample = null;         // claude.use("sample") result, or null
-  let aiCtl = null;          // AbortController for the running AI call
+  let lastTopic = null;      // last topic Tara answered, for "explain more"
+  let pending = null;        // timer for the answer being prepared
   let thinking = false;
 
   // ---------- birthplace ----------
@@ -630,15 +1095,22 @@ const CITIES = [
     return hit ? { label: hit[0], lat: hit[1], lon: hit[2], tz: hit[3] } : null;
   }
   const validTz = (tz) => { try { new Intl.DateTimeFormat("en", { timeZone: tz }); return true; } catch { return false; } };
-  async function lookupPlaceWithAI(text) {
-    if (!sample) return null;
-    const r = await sample.json(
-      `Give the location of this birthplace for an astrology chart: "${text.slice(0, 120)}".\n` +
-      'Reply with only JSON: {"label": "City, Region, Country", "lat": number, "lon": number, "tz": "IANA time zone like Asia/Kolkata"}. ' +
-      'Use east-positive longitude and north-positive latitude. If the place is unknown, reply {"label": null}.',
-      { modelTier: "quick", cache: { gcTime: 86400000 } });
-    if (!r || !r.label || typeof r.lat !== "number" || typeof r.lon !== "number" || !validTz(r.tz)) return null;
-    return { label: String(r.label), lat: r.lat, lon: r.lon, tz: r.tz };
+  // Places outside the built-in list: free Open-Meteo geocoding (GeoNames data), no key needed.
+  async function lookupPlace(text) {
+    const parts = text.split(",").map((s) => s.trim()).filter(Boolean);
+    if (!parts.length) return null;
+    const url = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(parts[0].slice(0, 80))}&count=10&language=en&format=json`;
+    const res = await fetch(url);
+    if (!res.ok) return null;
+    let hits = (await res.json()).results || [];
+    const rest = parts.slice(1).join(" ").toLowerCase();
+    if (rest) {
+      const match = hits.filter((h) => [h.country, h.admin1, h.admin2, h.country_code].some((x) => x && (rest.includes(String(x).toLowerCase()) || String(x).toLowerCase().includes(rest))));
+      if (match.length) hits = match;
+    }
+    const h = hits[0];
+    if (!h || typeof h.latitude !== "number" || typeof h.longitude !== "number" || !validTz(h.timezone)) return null;
+    return { label: [h.name, h.admin1, h.country].filter(Boolean).join(", "), lat: h.latitude, lon: h.longitude, tz: h.timezone };
   }
 
   // ---------- chart rendering ----------
@@ -717,72 +1189,28 @@ const CITIES = [
     hinglish: { label: "Hinglish", voiceLangs: ["en-IN", "hi-IN", "en"], write: "Write in friendly Hinglish (Hindi words in Latin script mixed with English), the way people talk in India." },
     hi: { label: "हिन्दी", voiceLangs: ["hi-IN", "hi"], write: "Write in simple Hindi using Devanagari script." },
   };
-  function rules() {
-    const lang = LANG[$("lang").value] || LANG.en;
-    return `You are Tara, the voice of "Astro AI": a warm, caring female Vedic astrologer (Jyotish) who also knows Western astrology and numerology. You are talking to the person whose chart is below. Everything you write is READ ALOUD by a voice, so write exactly the way a kind woman speaks: natural sentences, no lists of symbols.
-
-Chart and forecast data (computed precisely: Lahiri ayanamsa, whole-sign houses from the Lagna, Vimshottari dasha; "today" is ${chart.today}; "age" is their current age; "forecast.transitsNow" is where the planets are today with the house they occupy from the natal Moon and Lagna; "forecast.next7Days" is the Moon's daily transit with Tarabala and Chandrashtama; "forecast.signChanges" lists planets changing sign in the next 90 days; "dasha.upcomingAntardashas" lists the coming sub-periods):
-${JSON.stringify(chart)}
-
-Rules:
-- People come to you mostly to know their FUTURE. Lead with what is coming, with real dates from the data ("from 31 October...", "this Saturday..."), then explain why in one short phrase ("because Jupiter enters your fifth house").
-- Use ONLY the placements, transits and dates in the data. Never invent a planet position, house, dasha or date.
-- If timeKnown is false there are no houses from the Lagna: use houses from the Moon, and say once, briefly, that an exact birth time would sharpen the reading.
-- Default to a SHORT spoken answer: 4 to 8 sentences, no headings, no bullet lists. Give a DETAILED answer only when asked for detail, a full reading or "explain more"; then use short sections with "## " headings and "- " bullets, under 450 words.
-- Never read out degrees, minutes, symbols or JSON field names. Say dates the natural way ("the eighteenth of October" or "18 October").
-- Be balanced and encouraging: tendencies and timings, never certain fate. Never predict death, serious illness, accidents or divorce. For health, money or legal decisions, gently suggest also asking a professional. Offer simple traditional remedies only when asked or clearly helpful.
-- If asked something unrelated to astrology, answer briefly and kindly, then bring it back to their chart.
-- ${lang.write}
-- Call the person by name if a name is given. No emojis.`;
-  }
-  const OPENING = (name) => `Please start my reading with my future${name ? " (my name is " + name + ")" : ""}. In about 150 to 200 spoken words:
-1) greet me warmly and say my age and which dasha period of life I am in now, in one or two sentences;
-2) the next few days: which days look good and which day to go slow, with dates;
-3) the coming weeks: the most important planet changes with dates and what they mean for me;
-4) the next months and the next few years: what this dasha and the next sub-period bring for career, money and relationships, with dates;
-5) end with one short question inviting me to ask about career, marriage, money or health.
-Write it as one flowing spoken answer, no headings or lists.`;
-
-  async function ask(question, opts = {}) {
+  // Tara answers from the chart with the built-in engine (src/tara.js).
+  function ask(question, opts = {}) {
     if (!chart) return;
-    if (!sample) { addMsg("ai", "I can't reach the AI in this view. Open this page on claude.ai while you're signed in, and I'll read your chart aloud."); return; }
     stopAll();
     if (!opts.hidden) addMsg("user", question);
-    turns.push({ role: "user", content: question });
-    const keep = turns.slice(-12);
     const bubble = addMsg("ai", "", true);
     setBusy(true);
-    aiCtl = new AbortController();
-    const speaker = makeStreamSpeaker();
-    try {
-      const { text, truncated } = await sample([{ role: "user", content: rules() }, ...keep], {
-        cache: false, signal: aiCtl.signal, modelTier: "default",
-        onText: ({ text }) => { renderMd(bubble, text); bubble.classList.remove("thinking"); speaker.feed(text); scrollChat(); },
-      });
-      renderMd(bubble, text);
-      speaker.finish(text);
-      turns.push({ role: "assistant", content: text });
-      if (truncated) note(bubble, "The answer was cut short. Ask about one topic at a time.");
-    } catch (e) {
-      turns.pop();
+    pending = setTimeout(() => {
+      pending = null;
+      let text;
+      try {
+        const r = Tara.answer(chart, question, $("lang").value, { lastTopic });
+        text = r.text; if (r.topic) lastTopic = r.topic;
+      } catch (e) {
+        console.error(e);
+        text = "Sorry, I couldn't read that part of your chart. Please try another question.";
+      }
       bubble.classList.remove("thinking");
-      if (e && e.text) { renderMd(bubble, e.text); turns.push({ role: "user", content: question }, { role: "assistant", content: e.text }); }
-      else if (!e || e.code !== "cancelled") bubble.remove();
-      if (e && e.code !== "cancelled") addMsg("sys", errorCopy(e.code));
-      if (e && (e.code === "not_granted" || e.code === "sampling_disabled")) { sample = null; aiState(); }
-    } finally {
-      setBusy(false); aiCtl = null;
-    }
-  }
-  function errorCopy(code) {
-    switch (code) {
-      case "not_granted": return "You chose not to let this page use Claude, so readings are off. Reload the page to be asked again.";
-      case "sampling_disabled": return "Claude is not available for this account.";
-      case "rate_limited": return "Too many questions in a short time. Wait a minute, then ask again.";
-      case "session_expired": return "Your claude.ai session ended. Sign in again, then ask.";
-      case "refused": return "Tara can't answer that one. Try asking it a different way.";
-      default: return "Something went wrong reaching the AI. Ask again in a moment.";
-    }
+      renderMd(bubble, text); scrollChat();
+      enqueue(text);
+      setBusy(false);
+    }, 450);
   }
 
   // ---------- chat UI ----------
@@ -810,12 +1238,12 @@ Write it as one flowing spoken answer, no headings or lists.`;
   }
   function setBusy(b) {
     thinking = b;
-    $("send").disabled = b || !sample;
-    document.querySelectorAll(".chip").forEach((x) => (x.disabled = b || !sample));
+    $("send").disabled = b;
+    document.querySelectorAll(".chip").forEach((x) => (x.disabled = b));
     $("stopAi").hidden = !b;
     voiceUi();
   }
-  function aiState() { $("aiOff").hidden = !!sample; setBusy(false); }
+  function aiState() { $("aiOff").hidden = !!synth; setBusy(false); }
 
   // ---------- voice output: the most natural female voice the browser offers ----------
   const synth = window.speechSynthesis || null;
@@ -905,7 +1333,7 @@ Write it as one flowing spoken answer, no headings or lists.`;
   function pauseVoice() { if (synth && speaking) { synth.pause(); paused = true; voiceUi(); } }
   function resumeVoice() { if (synth) { paused = false; synth.resume(); if (!synth.speaking) { speaking = false; pump(); } voiceUi(); } }
   function stopVoice() { queue = []; paused = false; speaking = false; if (synth) synth.cancel(); voiceUi(); }
-  function stopAll() { if (aiCtl) aiCtl.abort(); stopVoice(); }
+  function stopAll() { if (pending) { clearTimeout(pending); pending = null; setBusy(false); } stopVoice(); }
   function voiceUi() {
     const active = speaking || queue.length > 0;
     $("pause").disabled = !active || paused;
@@ -929,7 +1357,7 @@ Write it as one flowing spoken answer, no headings or lists.`;
       btn.classList.add("live"); btn.setAttribute("aria-pressed", "true"); $("orb").dataset.state = "listening"; $("voiceState").textContent = "Listening…";
       rec.onresult = (ev) => { $("q").value = Array.from(ev.results).map((r) => r[0].transcript).join(" "); };
       rec.onerror = (ev) => { if (ev.error === "not-allowed" || ev.error === "service-not-allowed") { btn.hidden = true; addMsg("sys", "The microphone isn't available on this page, so please type your question."); } };
-      rec.onend = () => { btn.classList.remove("live"); btn.setAttribute("aria-pressed", "false"); voiceUi(); const v = $("q").value.trim(); rec = null; if (v && sample) { $("q").value = ""; ask(v); } };
+      rec.onend = () => { btn.classList.remove("live"); btn.setAttribute("aria-pressed", "false"); voiceUi(); const v = $("q").value.trim(); rec = null; if (v && !isExample) { $("q").value = ""; ask(v); } };
       try { rec.start(); } catch { btn.hidden = true; rec = null; voiceUi(); }
     };
   }
@@ -947,20 +1375,19 @@ Write it as one flowing spoken answer, no headings or lists.`;
     if (synth) { synth.cancel(); synth.speak(new SpeechSynthesisUtterance("")); } // unlock speech on this click
     let place = findCity(placeText);
     if (!place) {
-      $("make").disabled = true; $("formMsg").textContent = sample ? `Finding “${placeText}”…` : "";
-      try { place = await lookupPlaceWithAI(placeText); } catch { place = null; }
+      $("make").disabled = true; $("formMsg").textContent = `Finding “${placeText}”…`;
+      try { place = await lookupPlace(placeText); } catch { place = null; }
       $("make").disabled = false;
-      if (!place) { $("formMsg").textContent = sample ? `Couldn't find “${placeText}”. Try the nearest big city.` : `“${placeText}” isn't in the built-in list. Pick the nearest city from the suggestions.`; return; }
+      if (!place) { $("formMsg").textContent = `Couldn't find “${placeText}”. Check the spelling, add the country (e.g. “Pune, India”), or try the nearest big city.`; return; }
       $("formMsg").textContent = `Using ${place.label} (${place.lat.toFixed(2)}°, ${place.lon.toFixed(2)}°, ${place.tz}).`;
     }
     chart = AstroCore.buildChart({ name, date, time, timeKnown, place });
-    isExample = false; turns = [];
+    isExample = false; lastTopic = null;
     store.set("astro-ai-birth", { name, date, time, noTime: $("noTime").checked, place: placeText });
     drawChart(chart); renderFacts(chart);
     $("chat").innerHTML = "";
     addMsg("sys", `Chart ready for ${name || "you"}, age ${chart.age}. Tara is looking at your future…`);
-    if (sample) ask(OPENING(name), { hidden: true });
-    else addMsg("ai", "Your chart is ready below. To hear Tara's reading, open this page on claude.ai while you're signed in.");
+    ask("__opening__", { hidden: true });
     $("assistant").scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start" });
   }
 
@@ -990,9 +1417,6 @@ Write it as one flowing spoken answer, no headings or lists.`;
     addMsg("ai", "Namaste, I'm Tara. Tell me your name, date, time and place of birth above, and I'll tell you what your stars say about the days, months and years ahead. You can pause or stop me any time.");
 
     aiState();
-    if (window.claude && typeof window.claude.use === "function") {
-      window.claude.use("sample").then((s) => { sample = s; aiState(); }).catch(() => { sample = null; aiState(); });
-    }
   }
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init); else init();
 })();
