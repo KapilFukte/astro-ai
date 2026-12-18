@@ -211,6 +211,18 @@ input[type=checkbox] { width: 18px; height: 18px; accent-color: var(--gold); }
 .k-sign { fill: var(--muted); font: 600 10px var(--font-body); }
 .k-planet { fill: var(--ink); font: 700 12.5px var(--font-body); }
 .k-asc { fill: var(--violet); font: 700 10px var(--font-body); letter-spacing: 0.06em; text-transform: uppercase; }
+.vtabs { display: flex; gap: 6px; flex-wrap: wrap; justify-content: center; margin-bottom: 10px; }
+.vtab { border: 1px solid var(--line); background: var(--surface); color: var(--muted); border-radius: 999px; padding: 6px 14px; min-height: 40px; font-weight: 600; cursor: pointer; transition: background 0.2s, color 0.2s; }
+.vtab[aria-selected="true"] { background: var(--gold-soft); color: var(--gold-ink); border-color: rgba(245, 197, 66, 0.4); }
+.vtab:disabled { opacity: 0.4; cursor: default; }
+.yogas { margin-top: 16px; }
+#yogaList { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 8px; }
+#yogaList li { padding: 10px 12px; border-radius: 12px; background: var(--violet-soft); border: 1px solid rgba(167, 139, 250, 0.25); display: grid; gap: 2px; }
+#yogaList b { color: var(--gold-ink); font-weight: 700; }
+#yogaList span { color: var(--muted); font-size: 0.9rem; }
+.sbar { display: inline-block; width: 70px; height: 8px; border-radius: 99px; background: rgba(255, 255, 255, 0.1); overflow: hidden; vertical-align: middle; }
+.sbar i { display: block; height: 100%; border-radius: 99px; background: var(--muted); }
+.sbar.strong i { background: var(--good); } .sbar.weak i { background: var(--care); } .sbar.average i { background: var(--gold); }
 #facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin: 0; }
 @media (max-width: 460px) { #facts { grid-template-columns: 1fr; } }
 .fact { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 11px 13px; min-width: 0; }
@@ -351,6 +363,10 @@ footer strong { color: var(--ink); font-weight: 600; }
         <button class="chip" type="button" data-q="What does my chart say about love and marriage, and when are good times?">Marriage</button>
         <button class="chip" type="button" data-q="What does my future look like for money and finances?">Money</button>
         <button class="chip" type="button" data-q="What does my chart say about health tendencies, and what should I take care of?">Health</button>
+        <button class="chip" type="button" data-q="Which yogas are in my chart?">Yogas</button>
+        <button class="chip" type="button" data-q="What does my D10 career chart (dasamsa) show?">D10 Career</button>
+        <button class="chip" type="button" data-q="What does my D9 navamsa chart show about marriage?">D9 Navamsa</button>
+        <button class="chip" type="button" data-q="Which planets are strongest in my chart?">Strongest planets</button>
         <button class="chip" type="button" data-q="Give me a full detailed reading of my chart.">Full reading</button>
         <button class="chip" type="button" data-q="Explain that in more detail.">Explain more</button>
       </div>
@@ -373,15 +389,24 @@ footer strong { color: var(--ink); font-weight: 600; }
         <span id="chartFor"></span>
         <span id="chartMeta"></span>
       </div>
+      <div class="vtabs" role="tablist" aria-label="Which chart to show">
+        <button class="vtab" type="button" role="tab" data-v="D1" aria-selected="true">D1 Birth chart</button>
+        <button class="vtab" type="button" role="tab" data-v="D9" aria-selected="false">D9 Navamsa</button>
+        <button class="vtab" type="button" role="tab" data-v="D10" aria-selected="false">D10 Career</button>
+      </div>
       <div class="kundli-wrap">
         <svg id="kundli" viewBox="0 0 300 300" role="img" aria-label="North Indian birth chart"></svg>
         <span id="chartKind"></span>
       </div>
       <dl id="facts"></dl>
+      <div class="yogas">
+        <p class="lbl">Yogas in your chart</p>
+        <ul id="yogaList"></ul>
+      </div>
       <details>
         <summary>Planet positions</summary>
         <div class="tbl"><table>
-          <thead><tr><th>Planet</th><th>Sign</th><th>Degree</th><th>House</th><th>Nakshatra</th><th></th></tr></thead>
+          <thead><tr><th>Planet</th><th>Sign</th><th>Degree</th><th>House</th><th>Nakshatra</th><th></th><th title="Estimate from the main classical strength rules">Strength</th></tr></thead>
           <tbody id="planetRows"></tbody>
         </table></div>
       </details>
@@ -630,6 +655,125 @@ const CITIES = [
     return { transitsNow, next7Days, signChanges };
   }
 
+  // ---------- deeper Vedic layer: divisional charts, aspects, strength, yogas ----------
+  // Written clean-room from the classical Parashari rules (lab spec specs/vedic-depth.md).
+  const navamsaSign = (lon) => Math.floor(norm(lon) / (30 / 9)) % 12;
+  function dasamsaSign(lon) {
+    const s = signOf(lon), part = Math.floor((norm(lon) % 30) / 3);
+    const start = s % 2 === 0 ? s : (s + 8) % 12; // odd signs (Aries…) count from themselves, even signs from the 9th
+    return (start + part) % 12;
+  }
+  const ASPECTS = { Mars: [4, 7, 8], Jupiter: [5, 7, 9], Saturn: [3, 7, 10], Rahu: [5, 7, 9], Ketu: [5, 7, 9] };
+  const DEEP_EXALT = { Sun: 10, Moon: 33, Mars: 298, Mercury: 165, Jupiter: 95, Venus: 357, Saturn: 200 };
+  const NATURAL = { Sun: 60, Moon: 51.43, Venus: 42.86, Jupiter: 34.29, Mercury: 25.71, Mars: 17.14, Saturn: 8.57 };
+  const DIG_POINT = { Jupiter: 0, Mercury: 0, Moon: 90, Venus: 90, Saturn: 180, Sun: 270, Mars: 270 }; // from the Lagna degree
+  const NATURAL_BENEFIC = new Set(["Jupiter", "Venus", "Mercury", "Moon"]);
+  const arcDist = (a, b) => { const d = Math.abs(norm(a) - norm(b)); return d > 180 ? 360 - d : d; };
+  const VARGA_DIGNITY = { exalted: 20, "own sign": 15, debilitated: 0, "": 7.5 };
+  // Motion strength: slow and retrograde planets are strong. Typical fastest / fastest-retrograde daily motion.
+  const SPEED_RANGE = { Mars: [0.79, -0.4], Mercury: [2.2, -1.4], Jupiter: [0.24, -0.14], Venus: [1.26, -0.62], Saturn: [0.13, -0.08] };
+  const DAY_PLANETS = new Set(["Sun", "Jupiter", "Venus"]), NIGHT_PLANETS = new Set(["Moon", "Mars", "Saturn"]);
+  const WEEKDAY_LORD = ["Sun", "Moon", "Mars", "Mercury", "Jupiter", "Venus", "Saturn"];
+  const MAX_STRENGTH = 60 + 60 + 60 + 60 + 40 + 60 + 60 + 45; // the parts below at their maximum
+
+  function vedicDepth(planets, ascLon, ctx = {}) {
+    const all = ["Sun", "Moon", "Mars", "Mercury", "Jupiter", "Venus", "Saturn", "Rahu", "Ketu"];
+    const d1 = {}, d9 = {}, d10 = {};
+    if (ascLon !== null) { d1.Lagna = signOf(ascLon); d9.Lagna = navamsaSign(ascLon); d10.Lagna = dasamsaSign(ascLon); }
+    for (const p of all) { d1[p] = signOf(planets[p].lon); d9[p] = navamsaSign(planets[p].lon); d10[p] = dasamsaSign(planets[p].lon); }
+    const vargottama = BODIES.filter((p) => d1[p] === d9[p]);
+
+    const aspects = Object.fromEntries(all.map((p) => [p, (ASPECTS[p] || [7]).map((h) => (d1[p] + h - 1) % 12)]));
+
+    // Approximate strength (a subset of Shadbala), in virupas.
+    const b = arcDist(planets.Moon.lon, planets.Sun.lon); // 0 = new Moon … 180 = full Moon
+    const strength = {};
+    for (const p of BODIES) {
+      const lon = planets[p].lon;
+      const parts = {
+        exaltation: arcDist(lon, DEEP_EXALT[p] + 180) / 3,
+        directional: ascLon === null ? 30 : (180 - arcDist(lon, ascLon + DIG_POINT[p])) / 3,
+        natural: NATURAL[p],
+        fortnight: NATURAL_BENEFIC.has(p) ? b / 3 : 60 - b / 3,
+        varga: VARGA_DIGNITY[dignity(p, d1[p])] + VARGA_DIGNITY[dignity(p, d9[p])],
+        // Motion: 0 for the Sun and Moon (their motion strength is counted elsewhere in Shadbala).
+        motion: SPEED_RANGE[p] ? 60 * Math.min(1, Math.max(0, (SPEED_RANGE[p][0] - planets[p].speed) / (SPEED_RANGE[p][0] - SPEED_RANGE[p][1]))) : 0,
+        // Day/night strength: Sun, Jupiter, Venus peak at local noon; Moon, Mars, Saturn at midnight; Mercury always.
+        dayNight: !ctx.timeKnown || ctx.localHour === undefined ? 30
+          : p === "Mercury" ? 60
+          : DAY_PLANETS.has(p) ? 60 * (1 - Math.abs(ctx.localHour - 12) / 12) : 60 * (Math.abs(ctx.localHour - 12) / 12),
+        // Weekday lord strength.
+        weekday: ctx.weekday !== undefined && WEEKDAY_LORD[ctx.weekday] === p ? 45 : 0,
+      };
+      const total = Object.values(parts).reduce((a, x) => a + x, 0);
+      strength[p] = { ...Object.fromEntries(Object.entries(parts).map(([k, v]) => [k, +v.toFixed(2)])), total: +total.toFixed(2), percent: Math.round((total / MAX_STRENGTH) * 100) };
+    }
+    const ranked = [...BODIES].sort((x, y) => strength[y].total - strength[x].total);
+    ranked.forEach((p, i) => { strength[p].rank = i + 1; strength[p].level = i < 2 ? "strong" : i > 4 ? "weak" : "average"; });
+
+    return { vargas: { D1: d1, D9: d9, D10: d10 }, vargottama, aspects, strength, strengthOrder: ranked, yogas: findYogas(d1) };
+  }
+
+  /** Curated classical yogas from D1 signs. Returns [{ id, planets }]. */
+  function findYogas(s) {
+    const lagna = s.Lagna === undefined ? null : s.Lagna;
+    const ref = lagna === null ? s.Moon : lagna;
+    const hFrom = (sign, from) => ((sign - from + 12) % 12) + 1;
+    const lordOf = (house) => SIGN_LORD[(ref + house - 1) % 12];
+    const KENDRA = [1, 4, 7, 10], DUSTHANA = [6, 8, 12];
+    const together = (a, b) => s[a] === s[b] || hFrom(s[a], s[b]) === 7 || (SIGN_LORD[s[a]] === b && SIGN_LORD[s[b]] === a);
+    const five = ["Mars", "Mercury", "Jupiter", "Venus", "Saturn"];
+    const benefics = ["Jupiter", "Venus", "Mercury"];
+    const out = [];
+    const add = (id, planets) => { if (!out.some((y) => y.id === id)) out.push({ id, planets: [...new Set(planets)] }); };
+
+    if (KENDRA.includes(hFrom(s.Jupiter, s.Moon))) add("gajakesari", ["Jupiter", "Moon"]);
+    if (s.Sun === s.Mercury) add("budhaditya", ["Sun", "Mercury"]);
+    if (s.Moon === s.Mars || hFrom(s.Mars, s.Moon) === 7) add("chandra_mangala", ["Moon", "Mars"]);
+    if (lagna !== null) {
+      for (const [p, id] of [["Mars", "ruchaka"], ["Mercury", "bhadra"], ["Jupiter", "hamsa"], ["Venus", "malavya"], ["Saturn", "sasa"]]) {
+        const d = dignity(p, s[p]);
+        if ((d === "exalted" || d === "own sign") && KENDRA.includes(hFrom(s[p], lagna))) add(id, [p]);
+      }
+    }
+    const fromMoon2 = five.filter((p) => hFrom(s[p], s.Moon) === 2), fromMoon12 = five.filter((p) => hFrom(s[p], s.Moon) === 12);
+    if (fromMoon2.length) add("sunapha", fromMoon2);
+    if (fromMoon12.length) add("anapha", fromMoon12);
+    if (fromMoon2.length && fromMoon12.length) add("durudhara", [...fromMoon2, ...fromMoon12]);
+    if (!fromMoon2.length && !fromMoon12.length && !five.some((p) => s[p] === s.Moon)) add("kemadruma", ["Moon"]);
+    const fromSun2 = five.filter((p) => hFrom(s[p], s.Sun) === 2), fromSun12 = five.filter((p) => hFrom(s[p], s.Sun) === 12);
+    if (fromSun2.length) add("vesi", fromSun2);
+    if (fromSun12.length) add("vasi", fromSun12);
+    if (fromSun2.length && fromSun12.length) add("ubhayachari", [...fromSun2, ...fromSun12]);
+    const amala = benefics.filter((p) => hFrom(s[p], ref) === 10 || hFrom(s[p], s.Moon) === 10);
+    if (amala.length) add("amala", amala);
+    const adhi = benefics.filter((p) => [6, 7, 8].includes(hFrom(s[p], s.Moon)));
+    if (adhi.length >= 2) add("adhi", adhi);
+
+    if (lagna !== null) {
+      const kendraLords = [...new Set(KENDRA.map(lordOf))], trikonaLords = [...new Set([1, 5, 9].map(lordOf))];
+      const raja = [];
+      for (const k of kendraLords) for (const t of trikonaLords) if (k !== t && together(k, t)) raja.push(k, t);
+      if (raja.length) add("raja", raja);
+      const wealth = [...new Set([2, 11].map(lordOf))], luck = [...new Set([5, 9].map(lordOf))];
+      const dhana = [];
+      for (const w of wealth) for (const l of luck) if (w !== l && together(w, l)) dhana.push(w, l);
+      if (dhana.length) add("dhana", dhana);
+      const viparita = [...new Set(DUSTHANA.map(lordOf))].filter((p) => DUSTHANA.includes(hFrom(s[p], lagna)));
+      if (viparita.length) add("viparita_raja", viparita);
+    }
+    const seven = ["Sun", "Moon", ...five];
+    const swaps = [];
+    for (let i = 0; i < seven.length; i++) for (let j = i + 1; j < seven.length; j++) {
+      const a = seven[i], b = seven[j];
+      if (SIGN_LORD[s[a]] === b && SIGN_LORD[s[b]] === a) swaps.push(a, b);
+    }
+    if (swaps.length) add("parivartana", swaps);
+    const neecha = seven.filter((p) => dignity(p, s[p]) === "debilitated" && (KENDRA.includes(hFrom(s[SIGN_LORD[s[p]]], ref)) || KENDRA.includes(hFrom(s[SIGN_LORD[s[p]]], s.Moon))));
+    if (neecha.length) add("neecha_bhanga", neecha);
+    return out;
+  }
+
   function ageOn(birthIso, todayIso) {
     const [by, bm, bd] = birthIso.split("-").map(Number), [ty, tm, td] = todayIso.split("-").map(Number);
     return ty - by - (tm < bm || (tm === bm && td < bd) ? 1 : 0);
@@ -644,7 +788,7 @@ const CITIES = [
       const trop = tropicalLon(b, utc);
       const later = tropicalLon(b, new Date(utc.getTime() + DAY_MS / 4));
       let speed = (later - trop) * 4; if (speed > 180) speed -= 360 * 4; if (speed < -180) speed += 360 * 4;
-      planets[b] = { tropical: trop, lon: norm(trop - ay), retro: b !== "Sun" && b !== "Moon" && speed < 0 };
+      planets[b] = { tropical: trop, lon: norm(trop - ay), retro: b !== "Sun" && b !== "Moon" && speed < 0, speed };
     }
     const rahuTrop = meanNode(utc);
     planets.Rahu = { tropical: rahuTrop, lon: norm(rahuTrop - ay), retro: true };
@@ -717,6 +861,11 @@ const CITIES = [
       today: isoDay(now, place.tz),
       age: ageOn(date, isoDay(now, place.tz)),
       forecast: forecast({ moonSign: signOf(moon), moonNakIndex: moonNk.index, lagnaSign: lagna ? lagna.sign : null, now, tz: place.tz }),
+      ...vedicDepth(planets, lagna ? lagna.lon : null, {
+        localHour: (((utc.getUTCHours() + utc.getUTCMinutes() / 60 + place.lon / 15) % 24) + 24) % 24,
+        weekday: localDow,
+        timeKnown,
+      }),
     };
   }
 
@@ -932,6 +1081,137 @@ const CITIES = [
     phase: { "rising (first)": "पहले", "peak (second)": "बीच के, सबसे प्रभावी", "setting (third)": "अंतिम" },
   };
 
+  // ---------- deeper layer: divisional charts, yogas, planet strength ----------
+  const DEEP = {
+    en: {
+      d10: (lagna, lord, sign, good, weak) => `In your D10 career chart (dasamsa) the rising sign is ${lagna}, and your 10th lord ${lord} falls in ${sign}${good ? ", where it is well placed" : weak ? ", where it needs support" : ""}.`,
+      d9: (lagna, venus, good, weak, lord, lordSign) => `In your D9 marriage chart (navamsa) the rising sign is ${lagna}. Venus is in ${venus}${good ? ", a strong placement for love" : weak ? ", so give relationships extra care" : ""}, and your 7th lord ${lord} is in ${lordSign}.`,
+      vargottama: (pls) => `${list(pls, "and")} ${pls.length > 1 ? "are" : "is"} vargottama, in the same sign in your birth chart and navamsa, which makes ${pls.length > 1 ? "them" : "it"} extra dependable.`,
+      strongest: (top, low) => `By my planet-strength estimate, your strongest planets are ${top}, and ${low} needs the most support.`,
+      order: (xs) => `From strongest to weakest: ${xs}.`,
+      estimate: "This is an estimate built from the main classical strength rules, not a full Shadbala.",
+      yogasIntro: (n) => `I see ${n} classical yoga${n === 1 ? "" : "s"} in your chart.`,
+      yogaLine: (name, meaning) => `${name}: ${meaning}.`,
+      noYogas: "None of the classical yogas I check is clearly formed in your chart, which simply means your results come through steady effort and good timing.",
+      focus: (names) => `Helpful yogas here: ${names}.`,
+      noVarga: "Divisional charts need an exact birth time, so I can't read your D9 and D10 yet.",
+      heads: { yogas: "Yogas in your chart", vargas: "Divisional charts (D9 and D10)", strength: "Planet strength" },
+      helpMore: " You can also ask about your yogas, your navamsa (D9), your D10 career chart or your strongest planets.",
+      Y: {
+        gajakesari: ["Gaja Kesari yoga", "Jupiter in an angle from the Moon, for respect, good advice and a protected reputation"],
+        budhaditya: ["Budha-Aditya yoga", "the Sun with Mercury, for sharp intelligence and clear communication"],
+        chandra_mangala: ["Chandra-Mangala yoga", "the Moon with Mars, for drive and earning through your own effort"],
+        ruchaka: ["Ruchaka yoga", "a strong Mars in an angle, for courage, energy and leadership"],
+        bhadra: ["Bhadra yoga", "a strong Mercury in an angle, for intelligence, business sense and good speech"],
+        hamsa: ["Hamsa yoga", "a strong Jupiter in an angle, for wisdom, goodness and respect"],
+        malavya: ["Malavya yoga", "a strong Venus in an angle, for charm, comfort, art and a happy love life"],
+        sasa: ["Sasa yoga", "a strong Saturn in an angle, for discipline, patience and authority that grows with time"],
+        sunapha: ["Sunapha yoga", "planets just after the Moon, for self-made progress and steady income"],
+        anapha: ["Anapha yoga", "planets just before the Moon, for a pleasant personality and good habits"],
+        durudhara: ["Durudhara yoga", "planets on both sides of the Moon, for support and comforts"],
+        kemadruma: ["Kemadruma yoga", "the Moon standing alone, for phases of feeling on your own that good friendships and routine soften"],
+        vesi: ["Vesi yoga", "a planet just after the Sun, for a balanced outlook and steady effort"],
+        vasi: ["Vasi yoga", "a planet just before the Sun, for generosity and practical skill"],
+        ubhayachari: ["Ubhayachari yoga", "planets on both sides of the Sun, for confidence and support at work"],
+        amala: ["Amala yoga", "a benefic in the 10th, for a clean reputation and good deeds"],
+        adhi: ["Adhi yoga", "benefics around the 7th from the Moon, for leadership and a comfortable life"],
+        raja: ["Raja yoga", "the lords of an angle and a trine joined, for a rise in status through effort"],
+        dhana: ["Dhana yoga", "the lords of wealth and luck joined, for good earning potential"],
+        viparita_raja: ["Viparita Raja yoga", "lords of difficult houses in difficult houses, for turning setbacks into gains"],
+        parivartana: ["Parivartana yoga", "planets exchanging signs, so two areas of your life support each other"],
+        neecha_bhanga: ["Neecha Bhanga yoga", "a weak planet that gets rescued, for an early struggle that turns into strength"],
+      },
+    },
+    hinglish: {
+      d10: (lagna, lord, sign, good, weak) => `Aapke D10 career chart (dasamsa) mein lagna ${lagna} hai, aur aapka 10th ghar ka swami ${lord} ${sign} mein hai${good ? ", jahan woh achhi sthiti mein hai" : weak ? ", jahan use sahara chahiye" : ""}.`,
+      d9: (lagna, venus, good, weak, lord, lordSign) => `Aapke D9 shaadi chart (navamsa) mein lagna ${lagna} hai. Shukra ${venus} mein hai${good ? ", jo pyaar ke liye mazboot hai" : weak ? ", isliye rishton ka khaas dhyan rakhiye" : ""}, aur aapka 7th ghar ka swami ${lord} ${lordSign} mein hai.`,
+      vargottama: (pls) => `${list(pls, "aur")} vargottama ${pls.length > 1 ? "hain" : "hai"}: janam kundli aur navamsa dono mein ek hi rashi, isliye ${pls.length > 1 ? "yeh graha khaas bharosemand hain" : "yeh graha khaas bharosemand hai"}.`,
+      strongest: (top, low) => `Meri graha-bal ki ganana se aapke sabse mazboot graha ${top} hain, aur ${low} ko sabse zyada sahare ki zaroorat hai.`,
+      order: (xs) => `Sabse mazboot se kamzor tak: ${xs}.`,
+      estimate: "Yeh shastriya bal ke mukhya niyamon par bana anumaan hai, poora Shadbala nahi.",
+      yogasIntro: (n) => `Aapki kundli mein mujhe ${n} shastriya yog dikhte hain.`,
+      yogaLine: (name, meaning) => `${name}: ${meaning}.`,
+      noYogas: "Jo shastriya yog main dekhti hoon, unmein se koi saaf nahi banta, matlab aapke results steady mehnat aur sahi timing se aate hain.",
+      focus: (names) => `Yahan madadgar yog: ${names}.`,
+      noVarga: "Divisional charts ke liye sahi janam samay chahiye, isliye abhi main aapka D9 aur D10 nahi padh sakti.",
+      heads: { yogas: "Aapki kundli ke yog", vargas: "Divisional charts (D9 aur D10)", strength: "Graha bal" },
+      helpMore: " Aap apne yog, navamsa (D9), D10 career chart ya sabse mazboot graha ke baare mein bhi pooch sakte hain.",
+      Y: {
+        gajakesari: ["Gajakesari yog", "Chandra se kendra mein Guru, izzat, achhi salah aur surakshit naam ke liye"],
+        budhaditya: ["Budhaditya yog", "Surya ke saath Budh, tez buddhi aur saaf baatcheet ke liye"],
+        chandra_mangala: ["Chandra-Mangal yog", "Chandra ke saath Mangal, josh aur apni mehnat se kamai ke liye"],
+        ruchaka: ["Ruchak yog", "kendra mein mazboot Mangal, himmat, energy aur leadership ke liye"],
+        bhadra: ["Bhadra yog", "kendra mein mazboot Budh, buddhi, business samajh aur achhi vaani ke liye"],
+        hamsa: ["Hans yog", "kendra mein mazboot Guru, gyaan, achhai aur samman ke liye"],
+        malavya: ["Malavya yog", "kendra mein mazboot Shukra, aakarshan, sukh, kala aur khushhaal pyaar ke liye"],
+        sasa: ["Shash yog", "kendra mein mazboot Shani, discipline, sabr aur samay ke saath badhne wali authority ke liye"],
+        sunapha: ["Sunapha yog", "Chandra ke theek baad graha, apne dum par progress aur steady aamdani ke liye"],
+        anapha: ["Anapha yog", "Chandra se theek pehle graha, achhi personality aur achhi aadaton ke liye"],
+        durudhara: ["Durudhara yog", "Chandra ke dono taraf graha, sahara aur sukh-suvidha ke liye"],
+        kemadruma: ["Kemadrum yog", "Chandra akela, kabhi-kabhi akelepan ka ehsaas jo achhe dost aur routine kam karte hain"],
+        vesi: ["Veshi yog", "Surya ke theek baad graha, santulit soch aur steady mehnat ke liye"],
+        vasi: ["Vashi yog", "Surya se theek pehle graha, udarta aur practical skill ke liye"],
+        ubhayachari: ["Ubhayachari yog", "Surya ke dono taraf graha, confidence aur kaam mein sahare ke liye"],
+        amala: ["Amala yog", "10th ghar mein shubh graha, saaf naam aur achhe karmon ke liye"],
+        adhi: ["Adhi yog", "Chandra se 7th ke aaspaas shubh graha, leadership aur aaramdayak jeevan ke liye"],
+        raja: ["Raj yog", "kendra aur trikon ke swami saath, mehnat se pad mein unnati ke liye"],
+        dhana: ["Dhan yog", "dhan aur bhagya ke swami saath, achhi kamai ki sambhavna ke liye"],
+        viparita_raja: ["Vipreet Raj yog", "mushkil gharon ke swami mushkil gharon mein, rukawat ko laabh mein badalne ke liye"],
+        parivartana: ["Parivartan yog", "graha ek-doosre ki rashi mein, jeevan ke do kshetra ek-doosre ka sahara bante hain"],
+        neecha_bhanga: ["Neechbhang yog", "kamzor graha ko sahara milta hai, shuruaati sangharsh jo baad mein taakat banta hai"],
+      },
+    },
+    hi: {
+      d10: (lagna, lord, sign, good, weak) => `आपके D10 करियर चार्ट (दशमांश) में लग्न ${lagna} है, और आपके दसवें भाव का स्वामी ${lord} ${sign} में है${good ? ", जहाँ वह अच्छी स्थिति में है" : weak ? ", जहाँ उसे सहारे की ज़रूरत है" : ""}।`,
+      d9: (lagna, venus, good, weak, lord, lordSign) => `आपके D9 विवाह चार्ट (नवांश) में लग्न ${lagna} है। शुक्र ${venus} में है${good ? ", जो प्रेम के लिए बलवान स्थिति है" : weak ? ", इसलिए रिश्तों का विशेष ध्यान रखें" : ""}, और आपके सातवें भाव का स्वामी ${lord} ${lordSign} में है।`,
+      vargottama: (pls) => `${list(pls, "और")} वर्गोत्तम ${pls.length > 1 ? "हैं" : "है"}: जन्म कुंडली और नवांश दोनों में एक ही राशि, इसलिए ${pls.length > 1 ? "ये विशेष रूप से भरोसेमंद हैं" : "यह विशेष रूप से भरोसेमंद है"}।`,
+      strongest: (top, low) => `मेरे ग्रह-बल के अनुमान से आपके सबसे बलवान ग्रह ${top} हैं, और ${low} को सबसे अधिक सहारे की ज़रूरत है।`,
+      order: (xs) => `सबसे बलवान से कमज़ोर तक: ${xs}।`,
+      estimate: "यह शास्त्रीय बल के मुख्य नियमों पर आधारित अनुमान है, पूरा षड्बल नहीं।",
+      yogasIntro: (n) => `आपकी कुंडली में मुझे ${n} शास्त्रीय योग दिखते हैं।`,
+      yogaLine: (name, meaning) => `${name}: ${meaning}।`,
+      noYogas: "जिन शास्त्रीय योगों को मैं देखती हूँ, उनमें से कोई स्पष्ट नहीं बनता, यानी आपके परिणाम लगातार मेहनत और सही समय से आते हैं।",
+      focus: (names) => `यहाँ सहायक योग: ${names}।`,
+      noVarga: "वर्ग कुंडलियों के लिए सही जन्म समय चाहिए, इसलिए अभी मैं आपका D9 और D10 नहीं पढ़ सकती।",
+      heads: { yogas: "आपकी कुंडली के योग", vargas: "वर्ग कुंडलियाँ (D9 और D10)", strength: "ग्रह बल" },
+      helpMore: " आप अपने योग, नवांश (D9), D10 करियर चार्ट या सबसे बलवान ग्रहों के बारे में भी पूछ सकते हैं।",
+      Y: {
+        gajakesari: ["गजकेसरी योग", "चंद्रमा से केंद्र में गुरु, सम्मान, अच्छी सलाह और सुरक्षित प्रतिष्ठा के लिए"],
+        budhaditya: ["बुधादित्य योग", "सूर्य के साथ बुध, तीव्र बुद्धि और स्पष्ट संवाद के लिए"],
+        chandra_mangala: ["चंद्र-मंगल योग", "चंद्रमा के साथ मंगल, उत्साह और अपनी मेहनत से कमाई के लिए"],
+        ruchaka: ["रुचक योग", "केंद्र में बलवान मंगल, साहस, ऊर्जा और नेतृत्व के लिए"],
+        bhadra: ["भद्र योग", "केंद्र में बलवान बुध, बुद्धि, व्यापारिक समझ और मधुर वाणी के लिए"],
+        hamsa: ["हंस योग", "केंद्र में बलवान गुरु, ज्ञान, सद्गुण और सम्मान के लिए"],
+        malavya: ["मालव्य योग", "केंद्र में बलवान शुक्र, आकर्षण, सुख, कला और सुखी प्रेम जीवन के लिए"],
+        sasa: ["शश योग", "केंद्र में बलवान शनि, अनुशासन, धैर्य और समय के साथ बढ़ते अधिकार के लिए"],
+        sunapha: ["सुनफा योग", "चंद्रमा के ठीक बाद ग्रह, अपने बल पर प्रगति और स्थिर आय के लिए"],
+        anapha: ["अनफा योग", "चंद्रमा से ठीक पहले ग्रह, अच्छे व्यक्तित्व और अच्छी आदतों के लिए"],
+        durudhara: ["दुरुधरा योग", "चंद्रमा के दोनों ओर ग्रह, सहयोग और सुख-सुविधा के लिए"],
+        kemadruma: ["केमद्रुम योग", "चंद्रमा अकेला, कभी-कभी अकेलेपन का अनुभव जिसे अच्छे मित्र और दिनचर्या कम करते हैं"],
+        vesi: ["वेशि योग", "सूर्य के ठीक बाद ग्रह, संतुलित सोच और लगातार प्रयास के लिए"],
+        vasi: ["वाशि योग", "सूर्य से ठीक पहले ग्रह, उदारता और व्यावहारिक कौशल के लिए"],
+        ubhayachari: ["उभयचरी योग", "सूर्य के दोनों ओर ग्रह, आत्मविश्वास और कार्य में सहयोग के लिए"],
+        amala: ["अमला योग", "दसवें भाव में शुभ ग्रह, स्वच्छ प्रतिष्ठा और अच्छे कर्मों के लिए"],
+        adhi: ["अधि योग", "चंद्रमा से सातवें के आसपास शुभ ग्रह, नेतृत्व और सुखद जीवन के लिए"],
+        raja: ["राजयोग", "केंद्र और त्रिकोण के स्वामी साथ, परिश्रम से पद में उन्नति के लिए"],
+        dhana: ["धन योग", "धन और भाग्य के स्वामी साथ, अच्छी कमाई की संभावना के लिए"],
+        viparita_raja: ["विपरीत राजयोग", "कठिन भावों के स्वामी कठिन भावों में, बाधाओं को लाभ में बदलने के लिए"],
+        parivartana: ["परिवर्तन योग", "ग्रह एक-दूसरे की राशि में, जीवन के दो क्षेत्र एक-दूसरे का सहारा बनते हैं"],
+        neecha_bhanga: ["नीचभंग योग", "कमज़ोर ग्रह को सहारा मिलता है, शुरुआती संघर्ष जो बाद में शक्ति बनता है"],
+      },
+    },
+  };
+  for (const lang of Object.keys(DEEP)) { Object.assign(L[lang], DEEP[lang], { heads: { ...L[lang].heads, ...DEEP[lang].heads } }); L[lang].help += DEEP[lang].helpMore; }
+
+  // Sign dignity in any divisional chart (signs 0 = Aries).
+  const EXALT_SIGN = { Sun: 0, Moon: 1, Mars: 9, Mercury: 5, Jupiter: 3, Venus: 11, Saturn: 6 };
+  const OWN_SIGNS = { Sun: [4], Moon: [3], Mars: [0, 7], Mercury: [2, 5], Jupiter: [8, 11], Venus: [1, 6], Saturn: [9, 10] };
+  const wellPlaced = (p, s) => EXALT_SIGN[p] === s || (OWN_SIGNS[p] || []).includes(s);
+  const fallen = (p, s) => EXALT_SIGN[p] !== undefined && (EXALT_SIGN[p] + 6) % 12 === s;
+  const CAREER_YOGAS = ["raja", "amala", "ruchaka", "bhadra", "hamsa", "sasa", "budhaditya", "dhana", "viparita_raja", "gajakesari"];
+  const LOVE_YOGAS = ["malavya", "gajakesari", "chandra_mangala", "adhi", "parivartana"];
+  const MONEY_YOGAS = ["dhana", "sunapha", "durudhara", "chandra_mangala", "gajakesari", "neecha_bhanga"];
+
   // ---------- chart helpers ----------
   function ctxOf(chart, lang) {
     const T = L[lang] || L.en;
@@ -971,6 +1251,62 @@ const CITIES = [
     return T.occ(capital(T.house(h)), occ.map(T.P), list(occ.map((p) => c.T.K[p]).slice(0, 2), T.and));
   }
   const capital = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+
+  // ---------- deeper layer helpers ----------
+  function yogaFocus(c, ids) {
+    const { T, chart } = c;
+    const names = (chart.yogas || []).filter((y) => ids.includes(y.id)).map((y) => T.Y[y.id][0]);
+    return names.length ? T.focus(list(names, T.and)) : "";
+  }
+
+  function d10Line(c) {
+    const { T, chart } = c;
+    if (!chart.lagna || !chart.vargas) return "";
+    const lord = c.lordOf(10), s = chart.vargas.D10[lord];
+    return T.d10(T.S(SIGNS[chart.vargas.D10.Lagna]), T.P(lord), T.S(SIGNS[s]), wellPlaced(lord, s), fallen(lord, s));
+  }
+
+  function d9Line(c) {
+    const { T, chart } = c;
+    if (!chart.lagna || !chart.vargas) return "";
+    const v = chart.vargas.D9, lord = c.lordOf(7);
+    return T.d9(T.S(SIGNS[v.Lagna]), T.S(SIGNS[v.Venus]), wellPlaced("Venus", v.Venus), fallen("Venus", v.Venus), T.P(lord), T.S(SIGNS[v[lord]]));
+  }
+
+  function vargottamaLine(c) {
+    const { T, chart } = c;
+    const v = chart.vargottama || [];
+    return chart.lagna && v.length ? T.vargottama(v.map(T.P)) : "";
+  }
+
+  function strengthLine(c) {
+    const { T, chart } = c;
+    const o = chart.strengthOrder || [];
+    return o.length ? T.strongest(list(o.slice(0, 2).map(T.P), T.and), T.P(o[o.length - 1])) : "";
+  }
+
+  function yogasTopic(c) {
+    const { T, chart } = c;
+    const ys = chart.yogas || [];
+    if (!ys.length) return T.noYogas;
+    return [T.yogasIntro(ys.length), ...ys.map((y) => T.yogaLine(T.Y[y.id][0], T.Y[y.id][1]))].join("\n");
+  }
+
+  function d9Topic(c) {
+    if (!c.chart.lagna) return c.T.noVarga;
+    return [d9Line(c), vargottamaLine(c), yogaFocus(c, LOVE_YOGAS)].filter(Boolean).join(" ");
+  }
+
+  function d10Topic(c) {
+    if (!c.chart.lagna) return c.T.noVarga;
+    return [d10Line(c), yogaFocus(c, CAREER_YOGAS)].filter(Boolean).join(" ");
+  }
+
+  function strengthTopic(c) {
+    const { T, chart } = c;
+    const o = chart.strengthOrder || [];
+    return [strengthLine(c), T.order(o.map(T.P).join(", ")), T.estimate].join(" ");
+  }
 
   // ---------- topics ----------
   function opening(c) {
@@ -1061,6 +1397,8 @@ const CITIES = [
     const lord = c.lordOf(10), lh = c.houseOf(c.pl[lord].sign);
     const out = [T.tenth(T.S(c.signOfHouse(10)), T.P(lord), T.house(lh), T.HT[lh])];
     const occ = occLine(c, 10); if (occ) out.push(occ);
+    const d10 = d10Line(c); if (d10) out.push(d10);
+    const yg = yogaFocus(c, CAREER_YOGAS); if (yg) out.push(yg);
     const sat = c.transit("Saturn");
     out.push(c.gocharGood("Saturn", sat.houseFromMoon) ? T.saturnGood : T.saturnHard);
     out.push(windowsFor(c, [...new Set([lord, c.lordOf(11), ...c.occupants(10), "Sun", "Saturn"])]));
@@ -1074,6 +1412,8 @@ const CITIES = [
     const out = [T.seventh(T.S(c.signOfHouse(7)), T.P(lord), T.house(lh), T.HT[lh])];
     const occ = occLine(c, 7); if (occ) out.push(occ);
     out.push(T.venus(T.S(c.pl.Venus.sign), c.strong("Venus"), c.weak("Venus")));
+    const d9 = d9Line(c); if (d9) out.push(d9);
+    const yg = yogaFocus(c, LOVE_YOGAS); if (yg) out.push(yg);
     const m = chart.manglik;
     const fromL = m.fromLagna === true, fromM = m.fromMoon === true;
     out.push(fromL || fromM ? T.manglikYes(T.manglikFrom[fromL && fromM ? "both" : fromL ? "lagna" : "moon"]) : T.manglikNo);
@@ -1087,6 +1427,7 @@ const CITIES = [
     const l2 = c.lordOf(2), l11 = c.lordOf(11);
     const h2 = c.houseOf(c.pl[l2].sign), h11 = c.houseOf(c.pl[l11].sign);
     const out = [T.second(T.P(l2), T.house(h2)), T.eleventh(T.P(l11), T.house(h11)), T.moneyTip(T.HT[h11])];
+    const yg = yogaFocus(c, MONEY_YOGAS); if (yg) out.push(yg);
     out.push(c.gocharGood("Jupiter", c.transit("Jupiter").houseFromMoon) ? T.jupGood : T.jupHard);
     out.push(windowsFor(c, [...new Set([l2, l11, "Jupiter", "Venus"])]));
     return out.join(" ");
@@ -1138,6 +1479,8 @@ const CITIES = [
     const st = chart.planets.map((p) => p.planet).filter(c.strong), wk = chart.planets.map((p) => p.planet).filter(c.weak);
     if (st.length) out.push(T.strong(st.map(T.P)));
     if (wk.length) out.push(T.weak(wk.map(T.P)));
+    const sl = strengthLine(c); if (sl) out.push(sl);
+    const vg = vargottamaLine(c); if (vg) out.push(vg);
     if (!chart.lagna) out.push(T.noTime);
     return out.join(" ");
   }
@@ -1148,7 +1491,7 @@ const CITIES = [
     const now = d.current ? [T.dashaNow(T.P(d.current.lord), d.antardasha && T.P(d.antardasha.lord), d.antardasha && T.dateY(d.antardasha.to)), T.dashaTheme(d.current.lord, d.antardasha && d.antardasha.lord, T.K)].join(" ") : "";
     const sec = (h, body) => `## ${h}\n${body}`;
     return [
-      sec(T.heads.you, you(c)), sec(T.heads.now, now), sec(T.heads.career, career(c)), sec(T.heads.love, marriage(c)),
+      sec(T.heads.you, you(c)), sec(T.heads.now, now), sec(T.heads.yogas, yogasTopic(c)), sec(T.heads.career, career(c)), sec(T.heads.love, marriage(c)),
       sec(T.heads.money, money(c)), sec(T.heads.health, health(c)), sec(T.heads.soon, changes(c, 4).join(" ")), sec(T.heads.remedy, remedy(c)),
     ].join("\n\n");
   }
@@ -1161,6 +1504,10 @@ const CITIES = [
     ["sadesati", /sade ?sati|saadhe|dhaiya|साढ़े ?साती|ढैया/i],
     ["numerology", /numerolog|mulank|bhagyank|lucky number|मूलांक|भाग्यांक|अंक/i],
     ["remedy", /remed|upay|upaay|totka|mantra|उपाय|टोटका|मंत्र/i],
+    ["d9", /navams|navaams|navansh|navmansh|\bd-?9\b|नवांश|नवमांश/i],
+    ["d10", /dasams|dashams|dashans|\bd-?10\b|दशांश|दशमांश/i],
+    ["yogas", /\byog|योग/i],
+    ["strength", /strength|strong|shadbala|\bbal\b|balwan|takat|taakat|ताकत|बलवान|ग्रह बल|षड्बल/i],
     ["career", /career|job|work|naukri|business|vyapar|promotion|office|kaam|करियर|नौकरी|व्यापार|काम|पढ़ाई|study|exam/i],
     ["marriage", /marri|shaadi|shadi|vivah|love|pyaar|pyar|partner|relationship|rishta|wife|husband|spouse|शादी|विवाह|प्यार|प्रेम|रिश्त|पति|पत्नी/i],
     ["money", /money|paisa|paise|dhan|financ|wealth|income|salary|aamdani|invest|पैसा|पैसे|धन|आय|कमाई/i],
@@ -1172,7 +1519,7 @@ const CITIES = [
     ["dasha", /dasha|mahadasha|period|दशा/i],
     ["you", /who am i|personality|nature|swabhav|lagna|ascendant|स्वभाव|लग्न/i],
   ];
-  const TOPICS = { full, manglik: (c) => manglik(c), sadesati: (c) => sadeSati(c).join(" "), numerology, remedy, career, marriage, money, health, five: fiveYears, year, months, week, dasha: fiveYears, you };
+  const TOPICS = { full, manglik: (c) => manglik(c), sadesati: (c) => sadeSati(c).join(" "), numerology, remedy, d9: d9Topic, d10: d10Topic, yogas: yogasTopic, strength: strengthTopic, career, marriage, money, health, five: fiveYears, year, months, week, dasha: fiveYears, you };
 
   /** Answer a question about the chart. state.lastTopic lets "explain more" expand the last answer. */
   function answer(chart, question, lang, state = {}) {
@@ -1185,7 +1532,11 @@ const CITIES = [
     return { text: TOPICS[topic](c), topic };
   }
 
-  const api = { answer, intentOf: (q) => (INTENTS.find(([, re]) => re.test(String(q))) || [null])[0] };
+  const api = {
+    answer,
+    intentOf: (q) => (INTENTS.find(([, re]) => re.test(String(q))) || [null])[0],
+    yogaInfo: (id, lang) => ((L[lang] || L.en).Y || {})[id] || [id, ""],
+  };
   if (typeof module !== "undefined" && module.exports) module.exports = api; else root.Tara = api;
 })(typeof globalThis !== "undefined" ? globalThis : this);
 
@@ -1204,6 +1555,7 @@ const CITIES = [
 
   let chart = null;          // current chart object
   let isExample = true;      // showing the sample chart
+  let currentVarga = "D1";   // which chart the kundli shows: D1, D9 or D10
   let lastTopic = null;      // last topic Tara answered, for "explain more"
   let pending = null;        // timer for the answer being prepared
   let thinking = false;
@@ -1243,10 +1595,12 @@ const CITIES = [
   const SIGN_POS = [[150, 128], [75, 62], [62, 75], [128, 150], [62, 225], [75, 238], [150, 172], [225, 238], [238, 225], [172, 150], [238, 75], [225, 62]];
   function drawChart(c) {
     const svg = $("kundli");
-    const firstSign = c.lagna ? c.lagna.signIndex : AstroCore.SIGNS.indexOf(c.moonSign.sign);
+    // D1 = birth chart; D9 / D10 = divisional charts (need the birth time for their Lagna).
+    const v = c.lagna && c.vargas && currentVarga !== "D1" ? currentVarga : "D1";
+    const firstSign = v !== "D1" ? c.vargas[v].Lagna : c.lagna ? c.lagna.signIndex : AstroCore.SIGNS.indexOf(c.moonSign.sign);
     const byHouse = Array.from({ length: 12 }, () => []);
     for (const p of c.planets) {
-      const s = AstroCore.SIGNS.indexOf(p.sign);
+      const s = v === "D1" ? AstroCore.SIGNS.indexOf(p.sign) : c.vargas[v][p.planet];
       byHouse[(s - firstSign + 12) % 12].push(ABBR[p.planet] + (p.retrograde ? "℞" : ""));
     }
     let out = `<rect class="k-frame" x="1" y="1" width="298" height="298" rx="4"/>
@@ -1270,7 +1624,13 @@ const CITIES = [
     }
     out += `<text class="k-asc" x="150" y="${HOUSE_POS[0][1] - Math.max(byHouse[0].length, 1) * 7 - 12}" text-anchor="middle">${c.lagna ? "Lagna" : "Chandra Lagna"}</text>`;
     svg.innerHTML = out;
-    $("chartKind").textContent = c.lagna ? "Lagna chart (D1), North Indian style" : "Moon chart (birth time unknown)";
+    $("chartKind").textContent = v === "D9" ? "Navamsa (D9): marriage, partnership and inner strength"
+      : v === "D10" ? "Dasamsa (D10): career, work and status"
+      : c.lagna ? "Lagna chart (D1), North Indian style" : "Moon chart (birth time unknown)";
+    document.querySelectorAll(".vtab").forEach((b) => {
+      b.setAttribute("aria-selected", String(b.dataset.v === v));
+      b.disabled = b.dataset.v !== "D1" && !c.lagna;
+    });
   }
 
   const factRow = (label, value, sub) => `<div class="fact"><dt>${label}</dt><dd>${value}${sub ? `<span>${sub}</span>` : ""}</dd></div>`;
@@ -1286,7 +1646,13 @@ const CITIES = [
     f.push(factRow("Birth Panchang", c.panchang.tithi, `${c.panchang.vara}, ${c.panchang.yoga} yoga`));
     $("facts").innerHTML = f.join("");
 
-    $("planetRows").innerHTML = c.planets.map((p) => `<tr><td>${p.planet}${p.retrograde ? ' <span class="tag">℞</span>' : ""}</td><td>${p.sign}</td><td class="num">${p.degree}</td><td>${p.house ?? "—"}</td><td>${p.nakshatra} ${p.pada}</td><td>${p.dignity ? `<span class="tag">${p.dignity}</span>` : ""}</td></tr>`).join("");
+    const st = c.strength || {};
+    const bar = (p) => st[p.planet] ? `<span class="sbar ${st[p.planet].level}" title="${st[p.planet].level} (estimate)"><i style="width:${st[p.planet].percent}%"></i></span>` : "—";
+    $("planetRows").innerHTML = c.planets.map((p) => `<tr><td>${p.planet}${p.retrograde ? ' <span class="tag">℞</span>' : ""}</td><td>${p.sign}</td><td class="num">${p.degree}</td><td>${p.house ?? "—"}</td><td>${p.nakshatra} ${p.pada}</td><td>${p.dignity ? `<span class="tag">${p.dignity}</span>` : ""}${(c.vargottama || []).includes(p.planet) && c.lagna ? ' <span class="tag">vargottama</span>' : ""}</td><td>${bar(p)}</td></tr>`).join("");
+    const ys = c.yogas || [];
+    $("yogaList").innerHTML = ys.length
+      ? ys.map((y) => { const [n, m] = Tara.yogaInfo(y.id, "en"); return `<li><b>${esc(n)}</b><span>${esc(m)}</span></li>`; }).join("")
+      : "<li><span>None of the classical yogas Tara checks is clearly formed in this chart.</span></li>";
     $("dashaList").innerHTML = c.dasha.sequence.map((d) => `<li${c.dasha.current && d.lord === c.dasha.current.lord && d.from === c.dasha.current.from ? ' class="now"' : ""}><b>${d.lord}</b><span>${fmtDate(d.from)} – ${fmtDate(d.to)}</span></li>`).join("");
 
     // Next 7 days strip and upcoming changes
@@ -1527,6 +1893,7 @@ const CITIES = [
     document.querySelectorAll(".chip").forEach((b) => b.addEventListener("click", () => { if (isExample) { addMsg("sys", "Fill in your birth details above first, then ask."); return; } ask(b.dataset.q); }));
     $("pause").onclick = pauseVoice; $("resume").onclick = resumeVoice; $("stop").onclick = stopAll;
     $("stopAi").onclick = stopAll;
+    document.querySelectorAll(".vtab").forEach((b) => b.addEventListener("click", () => { currentVarga = b.dataset.v; drawChart(chart); }));
     $("rate").oninput = () => { $("rateVal").textContent = (+$("rate").value).toFixed(2).replace(/0$/, "") + "×"; };
     $("lang").onchange = () => { $("voice").value = ""; fillVoices(); };
     $("voice").onchange = fillVoices;
