@@ -215,6 +215,10 @@ input[type=checkbox] { width: 18px; height: 18px; accent-color: var(--gold); }
 .vtab { border: 1px solid var(--line); background: var(--surface); color: var(--muted); border-radius: 999px; padding: 6px 14px; min-height: 40px; font-weight: 600; cursor: pointer; transition: background 0.2s, color 0.2s; }
 .vtab[aria-selected="true"] { background: var(--gold-soft); color: var(--gold-ink); border-color: rgba(245, 197, 66, 0.4); }
 .vtab:disabled { opacity: 0.4; cursor: default; }
+@media (max-width: 460px) {
+  .vtabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+  .vtab { padding: 6px 4px; font-size: 0.84rem; white-space: nowrap; }
+}
 .yogas { margin-top: 16px; }
 #yogaList { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 8px; }
 #yogaList li { padding: 10px 12px; border-radius: 12px; background: var(--violet-soft); border: 1px solid rgba(167, 139, 250, 0.25); display: grid; gap: 2px; }
